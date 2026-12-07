@@ -394,13 +394,26 @@ jobs:
           create-dmg --volname "${DISPLAY_NAME}" --icon "${APP_NAME}.app" 200 190 --hide-extension "${APP_NAME}.app" --window-size 800 400 --app-drop-link 600 185 "$DMG" "$APP"
           codesign --force --timestamp --sign "$IDENT" "$DMG"
           printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/notary.p8"
-          set +e
-          xcrun notarytool submit "$DMG" --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" --wait --timeout 60m --output-format json > notary.json
-          set -e
-          cat notary.json
-          STATUS="$(python3 -c 'import json;print(json.load(open("notary.json")).get("status",""))')"
+          NOTARY=(--key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID")
+          # Submit once, then wait with retries: a network drop while polling
+          # Apple must not lose a signed build (7/12: "Internet connection offline").
+          ID=""
+          for i in 1 2 3; do
+            ID="$(xcrun notarytool submit "$DMG" "${NOTARY[@]}" --output-format json | python3 -c 'import json,sys;print(json.load(sys.stdin).get("id",""))' || true)"
+            [ -n "$ID" ] && break
+            sleep 30
+          done
+          [ -n "$ID" ] || { echo "::error::Notarization: submit failed"; exit 1; }
+          echo "Notary submission: $ID"
+          STATUS=""
+          for i in 1 2 3 4 5 6; do
+            xcrun notarytool wait "$ID" "${NOTARY[@]}" --timeout 60m --output-format json > notary.json || true
+            STATUS="$(python3 -c 'import json;print(json.load(open("notary.json")).get("status",""))' 2>/dev/null || true)"
+            [ -n "$STATUS" ] && [ "$STATUS" != "In Progress" ] && break
+            sleep 30
+          done
+          cat notary.json || true
           if [ "$STATUS" != "Accepted" ]; then
-            ID="$(python3 -c 'import json;print(json.load(open("notary.json")).get("id",""))')"
             [ -n "$ID" ] && xcrun notarytool log "$ID" --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" || true
             rm -f "$RUNNER_TEMP/notary.p8"
             echo "::error::Notarization: $STATUS"
