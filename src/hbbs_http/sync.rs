@@ -15,7 +15,10 @@ use base::config::keys;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-const TIME_HEARTBEAT: Duration = Duration::from_secs(15);
+// IS Assist: IS Hub (ippisweb.com) is the api server. One heartbeat a minute
+// is enough for online/offline; 15 s while a session is open (RustDesk: 15 s / 3 s).
+const TIME_HEARTBEAT: Duration = Duration::from_secs(60);
+const TIME_HEARTBEAT_CONNS: Duration = Duration::from_secs(15);
 const UPLOAD_SYSINFO_TIMEOUT: Duration = Duration::from_secs(120);
 const TIME_CONN: Duration = Duration::from_secs(3);
 
@@ -229,7 +232,8 @@ async fn start_hbbs_sync_async() {
                         }
                     }
                 }
-                if conns.is_empty() && last_sent.map(|x| x.elapsed() < TIME_HEARTBEAT).unwrap_or(false) {
+                let every = if conns.is_empty() { TIME_HEARTBEAT } else { TIME_HEARTBEAT_CONNS };
+                if last_sent.map(|x| x.elapsed() < every).unwrap_or(false) {
                     continue;
                 }
                 last_sent = Some(Instant::now());

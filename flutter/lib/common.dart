@@ -40,6 +40,7 @@ import 'desktop/pages/view_camera_page.dart' as desktop_view_camera;
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'models/model.dart';
 import 'models/platform_model.dart';
+import 'is_assist.dart';
 
 import 'package:flutter_hbb/native/win32.dart'
     if (dart.library.html) 'package:flutter_hbb/web/win32.dart';
@@ -2414,6 +2415,15 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
     "terminal",
     "terminal-admin",
   ];
+  // IS Assist: is-assist://abbina/<codice> collega il computer a IS Hub.
+  final codiceIsHub = codiceAbbinamento(uri);
+  if (codiceIsHub != null) {
+    Future.delayed(Duration.zero, () => abbinaAIsHub(codiceIsHub));
+    return [];
+  }
+  if (gestisciModalita(uri)) {
+    return [];
+  }
   if (uri.authority.isEmpty &&
       uri.path.split('').every((char) => char == '/')) {
     return [];
