@@ -457,15 +457,8 @@ class _CmHeaderState extends State<_CmHeader>
     super.build(context);
     return Container(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10.0),
-        gradient: LinearGradient(
-          begin: Alignment.topRight,
-          end: Alignment.bottomLeft,
-          colors: [
-            Color(0xff00bfe1),
-            Color(0xff0071ff),
-          ],
-        ),
+        borderRadius: BorderRadius.circular(14.0),
+        gradient: MyTheme.isGradient, // IS Assist: sfumatura di IS Hub
       ),
       margin: EdgeInsets.symmetric(horizontal: 5.0, vertical: 10.0),
       padding: EdgeInsets.only(
@@ -550,7 +543,15 @@ class _CmHeaderState extends State<_CmHeader>
                         ),
                       )
                   ],
-                ))
+                )),
+                // IS Assist: one line that tells the customer what to do.
+                if (!client.authorized && !client.disconnected)
+                  FittedBox(
+                    child: Text(
+                      'Se l\'hai chiesto tu a IppisWeb, premi «${translate("Accept")}»',
+                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                  ).marginOnly(top: 4.0),
               ],
             ),
           ),
@@ -1147,21 +1148,21 @@ class _CmControlPanel extends StatelessWidget {
     if (icon != null) {
       textWidget = Text(
         translate(text),
-        style: TextStyle(color: textColor),
+        style: TextStyle(color: textColor, fontWeight: FontWeight.w600),
         textAlign: TextAlign.center,
       );
     } else {
       textWidget = Expanded(
         child: Text(
           translate(text),
-          style: TextStyle(color: textColor),
+          style: TextStyle(color: textColor, fontWeight: FontWeight.w600),
           textAlign: TextAlign.center,
         ),
       );
     }
-    final borderRadius = BorderRadius.circular(10.0);
+    final borderRadius = BorderRadius.circular(16.0);
     final btn = Container(
-      height: 28,
+      height: 32,
       decoration: BoxDecoration(
           color: color, borderRadius: borderRadius, border: border),
       child: InkWell(

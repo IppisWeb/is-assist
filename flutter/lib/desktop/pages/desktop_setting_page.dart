@@ -66,17 +66,23 @@ class DesktopSettingPage extends StatefulWidget {
   static final List<SettingsTabKey> tabKeys = [
     if (bind.mainGetBuildinOption(key: kOptionHideGeneralSetting) != 'Y')
       SettingsTabKey.general,
+    // IS Assist: the customer (incoming only) keeps General and About only;
+    // the team's computers (technician mode) keep every tab.
     if (!isWeb &&
+        !bind.isIncomingOnly() &&
         !bind.isOutgoingOnly() &&
         !bind.isDisableSettings() &&
         bind.mainGetBuildinOption(key: kOptionHideSecuritySetting) != 'Y')
       SettingsTabKey.safety,
-    if (!bind.isDisableSettings() &&
+    if (!bind.isIncomingOnly() &&
+        !bind.isDisableSettings() &&
         bind.mainGetBuildinOption(key: kOptionHideNetworkSetting) != 'Y')
       SettingsTabKey.network,
     if (!bind.isIncomingOnly()) SettingsTabKey.display,
-    if (!bind.isDisableAccount()) SettingsTabKey.account,
+    if (!bind.isIncomingOnly() && !bind.isDisableAccount())
+      SettingsTabKey.account,
     if (isWindows &&
+        !bind.isIncomingOnly() &&
         !bind.isDisableSettings() &&
         bind.mainGetBuildinOption(key: kOptionHideRemotePrinterSetting) != 'Y')
       SettingsTabKey.printer,
@@ -276,8 +282,9 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.background,
+      backgroundColor: isDark ? MyTheme.isCard : Colors.white,
       body: _buildBlock(
         children: <Widget>[
           SizedBox(
@@ -292,7 +299,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           const VerticalDivider(width: 1),
           Expanded(
             child: Container(
-              color: Theme.of(context).scaffoldBackgroundColor,
+              color: isDark ? MyTheme.isInk : MyTheme.grayBg,
               child: PageView(
                 controller: controller,
                 physics: NeverScrollableScrollPhysics(),
@@ -306,14 +313,20 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   }
 
   Widget _header(BuildContext context) {
-    final settingsText = Text(
-      translate('Settings'),
-      textAlign: TextAlign.left,
-      style: const TextStyle(
-        color: _accentColor,
-        fontSize: _kTitleFontSize,
-        fontWeight: FontWeight.w400,
-      ),
+    final settingsText = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        loadIcon(28),
+        const SizedBox(width: 10),
+        Text(
+          translate('Settings'),
+          textAlign: TextAlign.left,
+          style: const TextStyle(
+            fontSize: 18,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
     );
     return Row(
       children: [
@@ -338,7 +351,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           SizedBox(
             height: 62,
             child: settingsText,
-          ).marginOnly(left: 20, top: 10),
+          ).marginOnly(left: 16, top: 10),
         const Spacer(),
       ],
     );
@@ -369,25 +382,31 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
             }
             selectedTab.value = tab.key;
           },
-          child: Row(children: [
-            Container(
-              width: 4,
-              height: _kTabHeight * 0.7,
-              color: selected ? _accentColor : null,
+          child: Container(
+            margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+            decoration: BoxDecoration(
+              color: selected ? _accentColor.withOpacity(0.12) : null,
+              borderRadius: BorderRadius.circular(10),
             ),
-            Icon(
-              selected ? tab.selected : tab.unselected,
-              color: selected ? _accentColor : null,
-              size: 20,
-            ).marginOnly(left: 13, right: 10),
-            Text(
-              translate(tab.label),
-              style: TextStyle(
-                  color: selected ? _accentColor : null,
-                  fontWeight: FontWeight.w400,
-                  fontSize: _kContentFontSize),
-            ),
-          ]),
+            child: Row(children: [
+              Icon(
+                selected ? tab.selected : tab.unselected,
+                color: selected ? _accentColor : null,
+                size: 20,
+              ).marginOnly(left: 12, right: 10),
+              Flexible(
+                child: Text(
+                  translate(tab.label),
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      color: selected ? _accentColor : null,
+                      fontWeight:
+                          selected ? FontWeight.w600 : FontWeight.w400,
+                      fontSize: 14),
+                ),
+              ),
+            ]),
+          ),
         ),
       );
     });
@@ -414,17 +433,24 @@ class _GeneralState extends State<_General> {
     final scrollController = ScrollController();
     return ListView(
       controller: scrollController,
-      children: [
-        if (!isWeb) service(),
-        theme(),
-        _Card(title: 'Language', children: [language()]),
-        if (!isWeb) hwcodec(),
-        if (!isWeb) audio(context),
-        if (!isWeb) record(context),
-        if (!isWeb) WaylandCard(),
-        other(),
-        if (!bind.isIncomingOnly()) keyboardShortcuts(),
-      ],
+      children: bind.isIncomingOnly()
+          // IS Assist: the customer only picks theme and language; stopping
+          // the service, codecs, recording and the rest stay with the team.
+          ? [
+              theme(),
+              _Card(title: 'Language', children: [language()]),
+            ]
+          : [
+              if (!isWeb) service(),
+              theme(),
+              _Card(title: 'Language', children: [language()]),
+              if (!isWeb) hwcodec(),
+              if (!isWeb) audio(context),
+              if (!isWeb) record(context),
+              if (!isWeb) WaylandCard(),
+              other(),
+              keyboardShortcuts(),
+            ],
     ).marginOnly(bottom: _kListViewBottomMargin);
   }
 
@@ -2591,72 +2617,98 @@ class _AboutState extends State<_About> {
       final buildDate = data['buildDate'].toString();
       final fingerprint = data['fingerprint'].toString();
       final myId = data['myId'].toString();
-      const linkStyle = TextStyle(decoration: TextDecoration.underline);
       final scrollController = ScrollController();
+      final anno = DateTime.now().year;
+      Widget riga(String label, String value) => SelectionArea(
+            child: Text.rich(TextSpan(children: [
+              TextSpan(
+                  text: '${translate(label)}: ',
+                  style: TextStyle(color: Theme.of(context).hintColor)),
+              TextSpan(text: value),
+            ])).marginSymmetric(vertical: 3.0),
+          );
+      Widget link(String text, String url, IconData icon) => InkWell(
+            borderRadius: BorderRadius.circular(999),
+            onTap: () => launchUrlString(url),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: _accentColor.withOpacity(0.35)),
+              ),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(icon, size: 15, color: _accentColor),
+                const SizedBox(width: 6),
+                Text(text,
+                    style: const TextStyle(
+                        color: _accentColor, fontWeight: FontWeight.w500)),
+              ]),
+            ),
+          );
       return SingleChildScrollView(
         controller: scrollController,
-        child: _Card(title: translate('About RustDesk'), children: [
+        child: _Card(title: 'About', children: [
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const SizedBox(
-                height: 8.0,
-              ),
-              SelectionArea(
-                  child: Text('${translate('Version')}: $version')
-                      .marginSymmetric(vertical: 4.0)),
-              SelectionArea(
-                  child: Text('${translate('Build Date')}: $buildDate')
-                      .marginSymmetric(vertical: 4.0)),
-              if (!isWeb)
-                SelectionArea(
-                    child: Text('${translate('Fingerprint')}: $fingerprint')
-                        .marginSymmetric(vertical: 4.0)),
-              SelectionArea(
-                  child: Text('${translate('ID')}: $myId')
-                      .marginSymmetric(vertical: 4.0)),
-              InkWell(
-                  onTap: () {
-                    launchUrlString('https://ippisweb.com/privacy');
-                  },
-                  child: Text(
-                    translate('Privacy Statement'),
-                    style: linkStyle,
-                  ).marginSymmetric(vertical: 4.0)),
-              InkWell(
-                  onTap: () {
-                    launchUrlString('https://github.com/IppisWeb/is-assist');
-                  },
-                  child: Text(
-                    translate('Website'),
-                    style: linkStyle,
-                  ).marginSymmetric(vertical: 4.0)),
+              Row(children: [
+                loadIcon(52),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('IS Assist',
+                          style: TextStyle(
+                              fontSize: 20, fontWeight: FontWeight.w700)),
+                      Text('Assistenza remota di IppisWeb',
+                          style:
+                              TextStyle(color: Theme.of(context).hintColor)),
+                    ],
+                  ),
+                ),
+              ]).marginOnly(top: 4, bottom: 12),
+              riga('Version', version),
+              riga('Build Date', buildDate),
+              if (!isWeb) riga('Fingerprint', fingerprint),
+              riga('ID', myId),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                link('ippisweb.com', 'https://ippisweb.com',
+                    Icons.language_rounded),
+                link(translate('Privacy Statement'),
+                    'https://ippisweb.com/privacy', Icons.shield_outlined),
+                link('Codice sorgente', 'https://github.com/IppisWeb/is-assist',
+                    Icons.code_rounded),
+              ]).marginOnly(top: 12, bottom: 14),
               Container(
-                decoration: const BoxDecoration(color: Color(0xFF2c8cff)),
+                width: double.infinity,
+                decoration: BoxDecoration(
+                  gradient: MyTheme.isGradient,
+                  borderRadius: BorderRadius.circular(14),
+                ),
                 padding:
-                    const EdgeInsets.symmetric(vertical: 24, horizontal: 8),
+                    const EdgeInsets.symmetric(vertical: 18, horizontal: 16),
                 child: SelectionArea(
-                    child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'IS Assist, IppisWeb. Basato su RustDesk (AGPLv3), sorgente: github.com/IppisWeb/is-assist\nCopyright © ${DateTime.now().toString().substring(0, 4)} Purslane Tech Pte. Ltd.\n$license',
-                            style: const TextStyle(color: Colors.white),
-                          ),
-                          Text(
-                            translate('Slogan_tip'),
-                            style: TextStyle(
-                                fontWeight: FontWeight.w800,
-                                color: Colors.white),
-                          )
-                        ],
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'IS Assist è sviluppato da IppisWeb Srl.',
+                        style: const TextStyle(
+                            color: Colors.white, fontWeight: FontWeight.w600),
                       ),
-                    ),
-                  ],
-                )),
+                      const SizedBox(height: 6),
+                      // AGPLv3: the credits to RustDesk and its license stay.
+                      Text(
+                        'Basato su RustDesk (AGPLv3), sorgente: github.com/IppisWeb/is-assist\nCopyright © $anno Purslane Tech Pte. Ltd.\n$license',
+                        style: TextStyle(
+                            color: Colors.white.withOpacity(0.85),
+                            fontSize: 12.5,
+                            height: 1.4),
+                      ),
+                    ],
+                  ),
+                ),
               ).marginSymmetric(vertical: 4.0)
             ],
           ).marginOnly(left: _kContentHMargin)
@@ -2680,27 +2732,38 @@ Widget _Card(
       Flexible(
         child: SizedBox(
           width: _kCardFixedWidth,
-          child: Card(
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                        child: Text(
-                      translate(title),
-                      textAlign: TextAlign.start,
-                      style: const TextStyle(
-                        fontSize: _kTitleFontSize,
-                      ),
-                    )),
-                    ...?title_suffix
-                  ],
-                ).marginOnly(left: _kContentHMargin, top: 10, bottom: 10),
-                ...children
-                    .map((e) => e.marginOnly(top: 4, right: _kContentHMargin)),
-              ],
-            ).marginOnly(bottom: 10),
-          ).marginOnly(left: _kCardLeftMargin, top: 15),
+          child: Builder(builder: (context) {
+            final isDark = Theme.of(context).brightness == Brightness.dark;
+            return Card(
+              elevation: 0,
+              color: isDark ? MyTheme.isCard : Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(
+                    color: isDark ? MyTheme.isLine : MyTheme.isLineLight),
+              ),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                          child: Text(
+                        translate(title),
+                        textAlign: TextAlign.start,
+                        style: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      )),
+                      ...?title_suffix
+                    ],
+                  ).marginOnly(left: _kContentHMargin, top: 14, bottom: 8),
+                  ...children.map(
+                      (e) => e.marginOnly(top: 4, right: _kContentHMargin)),
+                ],
+              ).marginOnly(bottom: 12),
+            ).marginOnly(left: _kCardLeftMargin, top: 15);
+          }),
         ),
       ),
     ],

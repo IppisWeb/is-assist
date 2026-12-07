@@ -18,6 +18,8 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'desktop_tab_page.dart';
+
 const _kAzzurro = Color(0xFF2FA7F4);
 const _kBlu = Color(0xFF1A7FC8);
 const _kVerde = Color(0xFF2DB784);
@@ -150,6 +152,19 @@ class _IsAssistClienteHomeState extends State<IsAssistClienteHome> {
                   style:
                       TextStyle(fontSize: 12.5, color: testo.withOpacity(0.6))),
             ],
+          ),
+        ),
+        // Lingua, tema e informazioni: le sole impostazioni del cliente.
+        Tooltip(
+          message: translate('Settings'),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(999),
+            onTap: () => DesktopTabPage.onAddSetting(),
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: Icon(Icons.settings_outlined,
+                  size: 20, color: testo.withOpacity(0.55)),
+            ),
           ),
         ),
       ],

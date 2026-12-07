@@ -1,0 +1,6 @@
+Poppins (versione 4.004), usato da IS Assist come font dell'interfaccia.
+
+Copyright 2020 The Poppins Project Authors (https://github.com/itfoundry/Poppins)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is available with a FAQ at: https://scripts.sil.org/OFL
