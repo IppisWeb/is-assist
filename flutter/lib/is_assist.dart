@@ -10,7 +10,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
-import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
+import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
 
@@ -24,12 +24,16 @@ const kOptionIsAssistTecnico = 'is-assist-tecnico';
 /// computer del team; `is-assist://cliente` torna alla schermata ridotta.
 /// Vale dal prossimo avvio. Solo interfaccia: chi riceve resta uguale.
 /// `is-assist://impostazioni` apre le Impostazioni (per il cliente: tema,
-/// lingua e informazioni). Lo usano la guida di IS Hub e le prove.
+/// lingua e informazioni), `is-assist://impostazioni/info` direttamente
+/// «Info programma». Lo usano la guida di IS Hub e le prove.
 bool apriImpostazioni(Uri uri) {
   if (uri.authority != kIsAssistImpostazioni) return false;
+  final pagina = uri.path.contains('info')
+      ? SettingsTabKey.about
+      : SettingsTabKey.general;
   Future.delayed(const Duration(milliseconds: 500), () {
     windowOnTop(null);
-    DesktopTabPage.onAddSetting();
+    DesktopSettingPage.switch2page(pagina);
   });
   return true;
 }

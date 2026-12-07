@@ -417,14 +417,6 @@ class MyTheme {
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(10),
             ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: BorderSide(color: isLineLight),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: BorderSide(color: accent, width: 1.5),
-            ),
           )
         : null,
     textTheme: const TextTheme(
@@ -516,19 +508,13 @@ class MyTheme {
     scrollbarTheme: scrollbarThemeDark,
     inputDecorationTheme: (isDesktop || isWebDesktop)
         ? InputDecorationTheme(
-            fillColor: isInput,
+            // Same as the panel behind (colorScheme.background): fields that
+            // RustDesk draws without a border stay invisible, as upstream.
+            fillColor: isCard,
             filled: true,
             isDense: true,
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(10),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: BorderSide(color: isLine),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: BorderSide(color: button, width: 1.5),
             ),
           )
         : null,

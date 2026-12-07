@@ -122,7 +122,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     return ChangeNotifierProvider.value(
       value: gFFI.serverModel,
       child: Container(
-        width: isIncomingOnly ? 300.0 : 200.0,
+        width: isIncomingOnly ? 330.0 : 200.0,
         color: Theme.of(context).colorScheme.background,
         child: Stack(
           children: [
