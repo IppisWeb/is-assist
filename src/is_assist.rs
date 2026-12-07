@@ -67,3 +67,83 @@ pub fn display_name() -> String {
         name
     }
 }
+
+/// Windows: a download from IS Hub "Assistenza al volo" is named
+/// `IS-Assist-<code>.exe` (a browser may add " (1)"). On the first start of the
+/// main window the client sends that one-time code with its ID to IS Hub, so
+/// the technician gets the computer without the customer reading any number.
+#[cfg(windows)]
+pub fn pair_from_exe_name() {
+    let Some(code) = code_from_exe_name() else {
+        return;
+    };
+    if config::LocalConfig::get_option(OPTION_ABBINATO) == code {
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let body = serde_json::json!({
+            "codice": code,
+            "id": config::Config::get_id(),
+            "uuid": crate::encode64(hbb_common::get_uuid()),
+            "hostname": crate::common::hostname(),
+            "os": "windows",
+        })
+        .to_string();
+        for _ in 0..6 {
+            match crate::post_request_sync(format!("{API}/api/abbina"), body.clone(), "") {
+                Ok(resp) => {
+                    let ok = serde_json::from_str::<serde_json::Value>(&resp)
+                        .map(|v| v["ok"] == serde_json::Value::Bool(true))
+                        .unwrap_or(false);
+                    if ok {
+                        config::LocalConfig::set_option(OPTION_ABBINATO.to_owned(), code.clone());
+                    }
+                    hbb_common::log::info!("IS Assist pairing: {}", if ok { "done" } else { "refused" });
+                    return;
+                }
+                Err(err) => {
+                    hbb_common::log::warn!("IS Assist pairing failed: {err}");
+                    std::thread::sleep(std::time::Duration::from_secs(10));
+                }
+            }
+        }
+    });
+}
+
+#[cfg(windows)]
+const OPTION_ABBINATO: &str = "is-assist-abbinato";
+
+#[cfg(any(windows, test))]
+fn code_from_name(exe: &str) -> Option<String> {
+    let file = exe.rsplit(['\\', '/']).next()?;
+    let rest = file.strip_prefix("IS-Assist-")?;
+    let code: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    (16..=128).contains(&code.len()).then_some(code)
+}
+
+#[cfg(windows)]
+fn code_from_exe_name() -> Option<String> {
+    let exe = std::env::var(crate::common::PORTABLE_APPNAME_RUNTIME_ENV_KEY)
+        .ok()
+        .or_else(|| std::env::current_exe().ok()?.to_str().map(str::to_owned))?;
+    code_from_name(&exe)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::code_from_name;
+
+    #[test]
+    fn pairing_code_only_from_help_downloads() {
+        let c = "AbCdEfGhIjKlMnOpQrStUv12_-x";
+        assert_eq!(code_from_name(&format!("C:\\Users\\a\\Downloads\\IS-Assist-{c}.exe")).as_deref(), Some(c));
+        assert_eq!(code_from_name(&format!("C:\\Downloads\\IS-Assist-{c} (1).exe")).as_deref(), Some(c));
+        assert_eq!(code_from_name("C:\\Downloads\\IS-Assist-windows.exe"), None);
+        assert_eq!(code_from_name("C:\\Downloads\\IS-Assist-1.5.3-x86_64.exe"), None);
+        assert_eq!(code_from_name("C:\\Downloads\\rustdesk.exe"), None);
+    }
+}

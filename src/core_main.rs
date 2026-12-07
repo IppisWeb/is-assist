@@ -215,6 +215,7 @@ pub fn core_main() -> Option<CoreMainAction> {
         {
             crate::platform::try_remove_temp_update_files();
             hbb_common::config::PeerConfig::preload_peers();
+            crate::is_assist::pair_from_exe_name();
         }
         std::thread::spawn(move || crate::start_server(false, no_server));
     } else {

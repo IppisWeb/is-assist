@@ -13,6 +13,8 @@ IS Assist è il client di assistenza remota di [IppisWeb](https://ippisweb.com),
 - `is-assist://abbina/<codice>` (dall'area clienti di IS Hub) collega il computer al cliente senza dettare l'ID.
 - Il cliente vede solo il suo codice e la sessione in arrivo (modalità «solo in entrata»); sui computer del team `is-assist://tecnico` apre l'app completa (`is-assist://cliente` torna indietro), dal prossimo avvio.
 - Italiano di serie (si cambia da Impostazioni).
+- Windows, «Assistenza al volo»: il download da IS Hub si chiama `IS-Assist-<codice>.exe` (lo serve `assist.ippisweb.com/scarica/aiuto/<codice>/IS-Assist.exe`); all'avvio della finestra principale il client manda il codice con il suo ID a IS Hub e si abbina da solo, una volta per codice (`pair_from_exe_name` in `src/is_assist.rs`).
+- I file da scaricare stanno sul nostro server, `https://assist.ippisweb.com/scarica/IS-Assist-{windows.exe,mac-arm64.dmg,mac-intel.dmg}`; le release di GitHub restano per il sorgente.
 - Niente aggiornamenti automatici dalle release di RustDesk (comportamento standard dei client personalizzati).
 - Informazioni dell'app: «Basato su RustDesk (AGPLv3)», con il link a questo repository.
 - Build: `.github/workflows/is-assist-build.yml`, solo a mano (Mac arm64 e Intel firmati e notarizzati, Windows x64). Col campo `rilascio` (es. `v1.5.3-is.2`) pubblica la release con nomi fissi: `releases/latest/download/IS-Assist-mac-arm64.dmg`, `IS-Assist-mac-intel.dmg`, `IS-Assist-windows.exe`. Gli altri workflow di RustDesk sono stati tolti da questo branch.
