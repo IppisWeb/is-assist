@@ -2454,6 +2454,9 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
   if (gestisciModalita(uri)) {
     return [];
   }
+  if (apriImpostazioni(uri)) {
+    return [];
+  }
   if (uri.authority.isEmpty &&
       uri.path.split('').every((char) => char == '/')) {
     return [];

@@ -10,17 +10,30 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
 
 const kIsAssistAbbina = 'abbina';
 const kIsAssistTecnico = 'tecnico';
 const kIsAssistCliente = 'cliente';
+const kIsAssistImpostazioni = 'impostazioni';
 const kOptionIsAssistTecnico = 'is-assist-tecnico';
 
 /// `is-assist://tecnico` (dall'admin di IS Hub) apre l'app completa su un
 /// computer del team; `is-assist://cliente` torna alla schermata ridotta.
 /// Vale dal prossimo avvio. Solo interfaccia: chi riceve resta uguale.
+/// `is-assist://impostazioni` apre le Impostazioni (per il cliente: tema,
+/// lingua e informazioni). Lo usano la guida di IS Hub e le prove.
+bool apriImpostazioni(Uri uri) {
+  if (uri.authority != kIsAssistImpostazioni) return false;
+  Future.delayed(const Duration(milliseconds: 500), () {
+    windowOnTop(null);
+    DesktopTabPage.onAddSetting();
+  });
+  return true;
+}
+
 bool gestisciModalita(Uri uri) {
   if (uri.authority != kIsAssistTecnico && uri.authority != kIsAssistCliente) {
     return false;
