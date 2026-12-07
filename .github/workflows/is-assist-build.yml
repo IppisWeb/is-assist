@@ -175,6 +175,8 @@ jobs:
     name: Mac ${{ matrix.job.arch }}
     needs: [generate-bridge]
     runs-on: ${{ matrix.job.os }}
+    env:
+      FIRMA: ${{ secrets.MACOS_P12_BASE64 != '' && 'si' || 'no' }}
     strategy:
       fail-fast: false
       matrix:
@@ -336,9 +338,85 @@ jobs:
           create-dmg --volname "${DISPLAY_NAME}" --icon "${APP_NAME}.app" 200 190 --hide-extension "${APP_NAME}.app" --window-size 800 400 --app-drop-link 600 185 "${APP_NAME}-${VERSION}-${{ matrix.job.arch }}.dmg" "./flutter/build/macos/Build/Products/Release/${APP_NAME}.app"
           shasum -a 256 "${APP_NAME}-${VERSION}-${{ matrix.job.arch }}.dmg"
 
-      - name: Upload IS Assist for Mac
+      - name: Upload IS Assist for Mac (unsigned)
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: IS-Assist-mac-${{ matrix.job.arch }}-non-firmato
+          path: ${{ env.APP_NAME }}-${{ env.VERSION }}-${{ matrix.job.arch }}.dmg
+          if-no-files-found: error
+
+      # Signing and notarization run after the unsigned upload, so a signing
+      # problem never loses the build. Secrets only in the steps that need them.
+      - name: Import the Developer ID certificate (temporary keychain)
+        if: env.FIRMA == 'si'
+        env:
+          MACOS_P12_BASE64: ${{ secrets.MACOS_P12_BASE64 }}
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KC="$RUNNER_TEMP/is-assist.keychain-db"
+          KCPW="$(openssl rand -hex 24)"
+          echo "::add-mask::$KCPW"
+          echo "KC=$KC" >> "$GITHUB_ENV"
+          echo "KCPW=$KCPW" >> "$GITHUB_ENV"
+          security create-keychain -p "$KCPW" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KCPW" "$KC"
+          printf '%s' "$MACOS_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$MACOS_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCPW" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$KC" | sed -E 's/[0-9A-F]{40}/<sha1>/'
+
+      - name: Sign, notarize and staple
+        if: env.FIRMA == 'si'
+        env:
+          MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+          NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          APP="./flutter/build/macos/Build/Products/Release/${APP_NAME}.app"
+          DMG="${APP_NAME}-${VERSION}-${{ matrix.job.arch }}.dmg"
+          # The identity may be stored with its own quotes: strip them.
+          IDENT="${MACOS_CODESIGN_IDENTITY%\"}"; IDENT="${IDENT#\"}"
+          IDENT="${IDENT%\'}"; IDENT="${IDENT#\'}"
+          bash ./.github/scripts/sign-macos-app.sh "$APP" "$IDENT" ./flutter/macos/Runner/Release.entitlements
+          codesign -dv --verbose=2 "$APP" 2>&1 | grep -E "Authority|TeamIdentifier|Runtime|Identifier" || true
+          rm -f "$DMG"
+          create-dmg --volname "${DISPLAY_NAME}" --icon "${APP_NAME}.app" 200 190 --hide-extension "${APP_NAME}.app" --window-size 800 400 --app-drop-link 600 185 "$DMG" "$APP"
+          codesign --force --timestamp --sign "$IDENT" "$DMG"
+          printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          set +e
+          xcrun notarytool submit "$DMG" --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" --wait --timeout 60m --output-format json > notary.json
+          set -e
+          cat notary.json
+          STATUS="$(python3 -c 'import json;print(json.load(open("notary.json")).get("status",""))')"
+          if [ "$STATUS" != "Accepted" ]; then
+            ID="$(python3 -c 'import json;print(json.load(open("notary.json")).get("id",""))')"
+            [ -n "$ID" ] && xcrun notarytool log "$ID" --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" || true
+            rm -f "$RUNNER_TEMP/notary.p8"
+            echo "::error::Notarization: $STATUS"
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/notary.p8"
+          xcrun stapler staple "$DMG"
+          xcrun stapler validate "$DMG"
+          spctl -a -vvv -t open --context context:primary-signature "$DMG"
+          shasum -a 256 "$DMG"
+
+      - name: Upload IS Assist for Mac (signed and notarized)
+        if: env.FIRMA == 'si'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: IS-Assist-mac-${{ matrix.job.arch }}
           path: ${{ env.APP_NAME }}-${{ env.VERSION }}-${{ matrix.job.arch }}.dmg
           if-no-files-found: error
+
+      - name: Remove the temporary keychain
+        if: always() && env.KC != ''
+        run: |
+          security delete-keychain "$KC" || true
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/cert.p12"
