@@ -324,8 +324,17 @@ jobs:
           PB=/usr/libexec/PlistBuddy
           $PB -c "Set :CFBundleExecutable ${APP_NAME}" "$APP/Contents/Info.plist"
           $PB -c "Set :CFBundleName ${DISPLAY_NAME}" "$APP/Contents/Info.plist"
+          # Finder, Dock and the privacy panes show "IS Assist" (no hyphen) while the
+          # bundle keeps its internal name: localized display name, and the plain
+          # CFBundleDisplayName equal to the file name so macOS does not treat it as renamed.
           $PB -c "Delete :CFBundleDisplayName" "$APP/Contents/Info.plist" 2>/dev/null || true
-          $PB -c "Add :CFBundleDisplayName string ${DISPLAY_NAME}" "$APP/Contents/Info.plist"
+          $PB -c "Add :CFBundleDisplayName string ${APP_NAME}" "$APP/Contents/Info.plist"
+          $PB -c "Delete :LSHasLocalizedDisplayName" "$APP/Contents/Info.plist" 2>/dev/null || true
+          $PB -c "Add :LSHasLocalizedDisplayName bool true" "$APP/Contents/Info.plist"
+          for L in Base en it de fr es; do
+            mkdir -p "$APP/Contents/Resources/$L.lproj"
+            printf 'CFBundleDisplayName = "%s";\nCFBundleName = "%s";\n' "${DISPLAY_NAME}" "${DISPLAY_NAME}" > "$APP/Contents/Resources/$L.lproj/InfoPlist.strings"
+          done
           $PB -c "Set :CFBundleIdentifier ${BUNDLE_ID}" "$APP/Contents/Info.plist"
           $PB -c "Set :CFBundleURLTypes:0:CFBundleURLName ${BUNDLE_ID}" "$APP/Contents/Info.plist"
           $PB -c "Set :CFBundleURLTypes:0:CFBundleURLSchemes:0 is-assist" "$APP/Contents/Info.plist"

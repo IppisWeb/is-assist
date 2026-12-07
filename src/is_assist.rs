@@ -117,7 +117,9 @@ const OPTION_ABBINATO: &str = "is-assist-abbinato";
 #[cfg(any(windows, test))]
 fn code_from_name(exe: &str) -> Option<String> {
     let file = exe.rsplit(['\\', '/']).next()?;
-    let rest = file.strip_prefix("IS-Assist-")?;
+    let rest = ["IS-Assist-", "IS Assist-", "IS Assist "]
+        .iter()
+        .find_map(|p| file.strip_prefix(p))?;
     let code: String = rest
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
@@ -142,6 +144,8 @@ mod tests {
         let c = "AbCdEfGhIjKlMnOpQrStUv12_-x";
         assert_eq!(code_from_name(&format!("C:\\Users\\a\\Downloads\\IS-Assist-{c}.exe")).as_deref(), Some(c));
         assert_eq!(code_from_name(&format!("C:\\Downloads\\IS-Assist-{c} (1).exe")).as_deref(), Some(c));
+        assert_eq!(code_from_name(&format!("C:\\Downloads\\IS Assist-{c}.exe")).as_deref(), Some(c));
+        assert_eq!(code_from_name(&format!("C:\\Downloads\\IS Assist {c}.exe")).as_deref(), Some(c));
         assert_eq!(code_from_name("C:\\Downloads\\IS-Assist-windows.exe"), None);
         assert_eq!(code_from_name("C:\\Downloads\\IS-Assist-1.5.3-x86_64.exe"), None);
         assert_eq!(code_from_name("C:\\Downloads\\rustdesk.exe"), None);

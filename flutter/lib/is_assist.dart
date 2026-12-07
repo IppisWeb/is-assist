@@ -69,7 +69,7 @@ Future<void> abbinaAIsHub(String codice) async {
       info = jsonDecode(bind.mainGetLoginDeviceInfo());
     } catch (_) {}
     if (api.isEmpty || id.isEmpty) {
-      testo = 'IS Assist non è ancora pronto: aspetta qualche secondo e riprova dall\'area clienti.';
+      testo = 'IS Assist non è ancora pronto: aspetta qualche secondo e riprova dalla pagina di IppisWeb.';
     } else {
       final resp = await http.post(Uri.parse('$api/api/abbina'),
           headers: {'Content-Type': 'application/json'},
@@ -84,25 +84,29 @@ Future<void> abbinaAIsHub(String codice) async {
       if (body is Map && body['ok'] == true) {
         riuscito = true;
         final nome = body['nome'];
-        testo = nome is String && nome.isNotEmpty
-            ? 'Fatto: questo computer è collegato a IS Hub ($nome). Il tecnico ora lo trova da solo.'
-            : 'Fatto: questo computer è collegato a IS Hub. Il tecnico ora lo trova da solo.';
+        final chi = nome is String && nome.isNotEmpty && nome != 'IS Hub'
+            ? ' ($nome)'
+            : '';
+        testo =
+            'Il tecnico di IppisWeb ora vede questo computer$chi: non devi dettare nessun codice.\n\n'
+            'Quando il tecnico si collega, qui compare una richiesta: premi «Accetta». '
+            'Puoi tornare alla pagina nel browser.';
       } else if (body is Map && body['error'] is String) {
         testo = body['error'];
       } else {
-        testo = 'Collegamento non riuscito: riprova dall\'area clienti.';
+        testo = 'Collegamento non riuscito: riprova dalla pagina di IppisWeb.';
       }
     }
   } catch (e) {
     debugPrint('IS Assist abbina: $e');
-    testo = 'Collegamento non riuscito: controlla la connessione e riprova dall\'area clienti.';
+    testo = 'Collegamento non riuscito: controlla la connessione e riprova dalla pagina di IppisWeb.';
   } finally {
     _abbinamentoInCorso = false;
   }
   windowOnTop(null);
   gFFI.dialogManager.show((setState, close, context) {
     return CustomAlertDialog(
-      title: Text(riuscito ? 'Computer collegato' : 'IS Assist'),
+      title: Text(riuscito ? 'Fatto, sei collegato a IS Hub' : 'IS Assist'),
       content: Text(testo),
       actions: [dialogButton('OK', onPressed: close)],
       onSubmit: close,
