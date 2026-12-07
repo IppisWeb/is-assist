@@ -177,10 +177,10 @@ class _IsAssistClienteHomeState extends State<IsAssistClienteHome> {
       width: double.infinity,
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: scuro ? const Color(0xFF111827) : const Color(0xFFF2F7FC),
+        color: scuro ? MyTheme.isCard : const Color(0xFFF2F7FC),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-            color: scuro ? const Color(0xFF1F2A3C) : const Color(0xFFDCE8F5)),
+            color: scuro ? MyTheme.isLine : const Color(0xFFDCE8F5)),
       ),
       child: child,
     );
