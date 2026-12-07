@@ -3060,8 +3060,13 @@ int versionCmp(String v1, String v2) {
   return bind.versionToNumber(v: v1) - bind.versionToNumber(v: v2);
 }
 
-String getWindowName({WindowType? overrideType}) {
+String _displayAppName() {
   final name = bind.mainGetAppNameSync();
+  return name == 'IS-Assist' ? 'IS Assist' : name;
+}
+
+String getWindowName({WindowType? overrideType}) {
+  final name = _displayAppName();
   switch (overrideType ?? kWindowType) {
     case WindowType.Main:
       return name;
@@ -3778,7 +3783,7 @@ Widget loadPowered(BuildContext context) {
     cursor: SystemMouseCursors.click,
     child: GestureDetector(
       onTap: () {
-        launchUrl(Uri.parse('https://rustdesk.com'));
+        launchUrl(Uri.parse('https://github.com/IppisWeb/is-assist'));
       },
       child: Opacity(
           opacity: 0.5,
@@ -4227,7 +4232,7 @@ List<String> getPrinterNames() {
 String _appName = '';
 String get appName {
   if (_appName.isEmpty) {
-    _appName = bind.mainGetAppNameSync();
+    _appName = _displayAppName();
   }
   return _appName;
 }
