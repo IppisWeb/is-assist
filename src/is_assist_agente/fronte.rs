@@ -24,7 +24,7 @@ fn schema(proprieta: Value, richiesti: &[&str]) -> Value {
 }
 
 /// Gli strumenti che Claude Code vede (nomi italiani); il campo `comando` dell'agente e' il nome.
-pub fn strumenti() -> Value {
+pub(crate) fn strumenti() -> Value {
     json!([
         { "name": "connetti", "description": "Si collega al computer di un cliente con il suo ID IS Assist. Il cliente vede la richiesta «Accetta»: senza il suo clic non si vede e non si tocca niente. Aspetta fino a 2 minuti.",
           "inputSchema": schema(json!({ "id": { "type": "string", "description": "L'ID del cliente (6-12 cifre)" } }), &["id"]) },
@@ -96,7 +96,7 @@ fn risposta_mcp(a: &Agente, richiesta: &Value) -> Option<Value> {
 }
 
 /// Server MCP su stdio: una riga JSON per messaggio.
-pub fn mcp(a: Arc<Agente>) -> i32 {
+pub(crate) fn mcp(a: Arc<Agente>) -> i32 {
     avvia_guardia(&a);
     let stdin = std::io::stdin();
     let mut fuori = std::io::stdout();
@@ -194,7 +194,7 @@ fn gestisci(a: &Agente, segreto: &str, mut flusso: TcpStream) {
 }
 
 /// Comandi su 127.0.0.1 (mai fuori dal Mac): `POST /comando` con l'intestazione `X-Segreto`.
-pub fn demone(a: Arc<Agente>, porta: Option<u16>) -> i32 {
+pub(crate) fn demone(a: Arc<Agente>, porta: Option<u16>) -> i32 {
     let segreto = match segreto_locale() {
         Ok(s) => s,
         Err(e) => {

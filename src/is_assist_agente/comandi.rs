@@ -4,7 +4,7 @@
 
 /// Una combinazione di tasti pronta per `Session::input_key`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Combinazione {
+pub(crate) struct Combinazione {
     pub alt: bool,
     pub ctrl: bool,
     pub shift: bool,
@@ -49,7 +49,7 @@ fn nome_tasto(t: &str) -> Option<&'static str> {
 }
 
 /// «ctrl+v», «win+r», «alt+f4», «invio», «ctrl+shift+esc».
-pub fn leggi_combinazione(testo: &str) -> Result<Combinazione, String> {
+pub(crate) fn leggi_combinazione(testo: &str) -> Result<Combinazione, String> {
     let t = testo.trim().to_lowercase();
     if t.is_empty() || t.chars().count() > 40 {
         return Err("Indica una combinazione, per esempio ctrl+v oppure win+r.".to_owned());
@@ -107,13 +107,13 @@ pub fn leggi_combinazione(testo: &str) -> Result<Combinazione, String> {
 }
 
 /// La scala tra l'immagine che Claude ha visto e lo schermo vero.
-pub fn verso_schermo(x: f64, y: f64, scala: f64) -> (i32, i32) {
+pub(crate) fn verso_schermo(x: f64, y: f64, scala: f64) -> (i32, i32) {
     let s = if scala.is_finite() && scala > 0.0 { scala } else { 1.0 };
     ((x * s).round() as i32, (y * s).round() as i32)
 }
 
 /// Le dimensioni dell'immagine consegnata: larghezza richiesta (200-3840), mai piu' grande dell'originale.
-pub fn dimensioni_uscita(w: usize, h: usize, larghezza: Option<u32>) -> (u32, u32, f64) {
+pub(crate) fn dimensioni_uscita(w: usize, h: usize, larghezza: Option<u32>) -> (u32, u32, f64) {
     let voluta = larghezza.unwrap_or(1280).clamp(200, 3840) as usize;
     let nuova_w = voluta.min(w.max(1));
     let nuova_h = ((h.max(1) as f64) * (nuova_w as f64) / (w.max(1) as f64)).round().max(1.0) as usize;
@@ -122,14 +122,14 @@ pub fn dimensioni_uscita(w: usize, h: usize, larghezza: Option<u32>) -> (u32, u3
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Direzione {
+pub(crate) enum Direzione {
     Su,
     Giu,
     Sinistra,
     Destra,
 }
 
-pub fn leggi_direzione(t: &str) -> Result<Direzione, String> {
+pub(crate) fn leggi_direzione(t: &str) -> Result<Direzione, String> {
     match t.trim().to_lowercase().as_str() {
         "su" | "up" => Ok(Direzione::Su),
         "giu" | "giù" | "down" => Ok(Direzione::Giu),
@@ -140,7 +140,7 @@ pub fn leggi_direzione(t: &str) -> Result<Direzione, String> {
 }
 
 /// (x, y) di un evento «rotella»: la stessa convenzione del client (giu = y negativo).
-pub fn passi_rotella(d: Direzione, quantita: i32) -> (i32, i32) {
+pub(crate) fn passi_rotella(d: Direzione, quantita: i32) -> (i32, i32) {
     let q = quantita.clamp(1, 30);
     match d {
         Direzione::Su => (0, q),
@@ -150,10 +150,10 @@ pub fn passi_rotella(d: Direzione, quantita: i32) -> (i32, i32) {
     }
 }
 
-pub const SCRIVI_MAX: usize = 2000;
+pub(crate) const SCRIVI_MAX: usize = 2000;
 
 /// Il testo da scrivere: niente caratteri di controllo (tranne a capo e tab), al massimo 2000 caratteri.
-pub fn testo_da_scrivere(t: &str) -> Result<String, String> {
+pub(crate) fn testo_da_scrivere(t: &str) -> Result<String, String> {
     let pulito: String = t.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect();
     if pulito.is_empty() {
         return Err("Niente da scrivere.".to_owned());
@@ -165,7 +165,7 @@ pub fn testo_da_scrivere(t: &str) -> Result<String, String> {
 }
 
 /// Un percorso del computer del cliente: non vuoto, senza caratteri di controllo, lungo al massimo 1024.
-pub fn percorso_remoto(p: &str) -> Result<String, String> {
+pub(crate) fn percorso_remoto(p: &str) -> Result<String, String> {
     let p = p.trim();
     if p.is_empty() || p.chars().count() > 1024 || p.chars().any(|c| c.is_control()) {
         return Err("Percorso non valido.".to_owned());
@@ -174,7 +174,7 @@ pub fn percorso_remoto(p: &str) -> Result<String, String> {
 }
 
 /// Il nome del file locale per un file scaricato: solo l'ultimo pezzo del percorso del cliente, ripulito.
-pub fn nome_locale(percorso_remoto: &str) -> String {
+pub(crate) fn nome_locale(percorso_remoto: &str) -> String {
     let base = percorso_remoto.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("file");
     let pulito: String = base
         .chars()
@@ -189,7 +189,7 @@ pub fn nome_locale(percorso_remoto: &str) -> String {
 }
 
 /// L'ID del cliente: da 6 a 12 cifre (anche con spazi); l'ID con «@server» non e' ammesso (il server e' fisso).
-pub fn leggi_id(t: &str) -> Result<String, String> {
+pub(crate) fn leggi_id(t: &str) -> Result<String, String> {
     let s: String = t.chars().filter(|c| !c.is_whitespace()).collect();
     if s.len() >= 6 && s.len() <= 12 && s.chars().all(|c| c.is_ascii_digit()) {
         Ok(s)

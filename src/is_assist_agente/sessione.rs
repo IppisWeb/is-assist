@@ -22,7 +22,7 @@ use std::{
 
 /// Un fotogramma gia' in RGBA, byte per pixel R,G,B,A.
 #[derive(Clone)]
-pub struct Fotogramma {
+pub(crate) struct Fotogramma {
     pub w: usize,
     pub h: usize,
     pub rgba: Vec<u8>,
@@ -30,7 +30,7 @@ pub struct Fotogramma {
 }
 
 #[derive(Default)]
-pub struct Stato {
+pub(crate) struct Stato {
     /// Il cliente ha accettato e il computer ha mandato le sue informazioni.
     pub connesso: bool,
     pub chiuso: bool,
@@ -54,7 +54,7 @@ pub struct Stato {
     pub avanzamento: HashMap<i32, f64>,
 }
 
-pub struct Condiviso {
+pub(crate) struct Condiviso {
     pub m: Mutex<Stato>,
     pub cv: Condvar,
 }
@@ -93,7 +93,7 @@ impl Condiviso {
 
 /// Il gestore: nessuna finestra, solo lo stato condiviso.
 #[derive(Clone, Default)]
-pub struct Gestore {
+pub(crate) struct Gestore {
     pub c: Arc<Condiviso>,
 }
 
@@ -257,10 +257,10 @@ impl InvokeUiSession for Gestore {
     fn handle_terminal_response(&self, _response: TerminalResponse) {}
 }
 
-pub type Sess = Session<Gestore>;
+pub(crate) type Sess = Session<Gestore>;
 
 /// Un collegamento aperto.
-pub struct Collegamento {
+pub(crate) struct Collegamento {
     pub id: String,
     pub sess: Sess,
     pub c: Arc<Condiviso>,
