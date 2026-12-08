@@ -257,7 +257,8 @@ impl InvokeUiSession for Gestore {
     fn handle_terminal_response(&self, _response: TerminalResponse) {}
 }
 
-pub(crate) type Sess = Session<Gestore>;
+/// In un `Arc`, come `FlutterSession`: cbindgen (bridge Flutter) non sa istanziare `Session<Gestore>` da solo.
+pub(crate) type Sess = Arc<Session<Gestore>>;
 
 /// Un collegamento aperto.
 pub(crate) struct Collegamento {
@@ -274,7 +275,7 @@ impl Collegamento {
     pub fn apri(id: &str, tipo: ConnType) -> Collegamento {
         let gestore = Gestore::default();
         let c = gestore.c.clone();
-        let sess: Sess = Session {
+        let sessione: Session<Gestore> = Session {
             password: String::new(),
             ui_handler: gestore,
             server_keyboard_enabled: Arc::new(RwLock::new(true)),
@@ -283,15 +284,16 @@ impl Collegamento {
             reconnect_count: Arc::new(AtomicUsize::new(0)),
             ..Default::default()
         };
-        sess.lc.write().unwrap().initialize(id.to_owned(), tipo, None, false, None, None, None, "");
+        sessione.lc.write().unwrap().initialize(id.to_owned(), tipo, None, false, None, None, None, "");
         if tipo == ConnType::DEFAULT_CONN {
             // Niente audio ne' appunti: servono solo schermo, mouse e tastiera.
-            sess.set_option("disable-audio".to_owned(), "Y".to_owned());
-            sess.set_option("disable-clipboard".to_owned(), "Y".to_owned());
-            sess.set_option("keyboard-mode".to_owned(), "legacy".to_owned());
+            sessione.set_option("disable-audio".to_owned(), "Y".to_owned());
+            sessione.set_option("disable-clipboard".to_owned(), "Y".to_owned());
+            sessione.set_option("keyboard-mode".to_owned(), "legacy".to_owned());
         }
+        let sess: Sess = Arc::new(sessione.clone());
         {
-            let s = sess.clone();
+            let s = sessione;
             let condiviso = c.clone();
             std::thread::spawn(move || {
                 let round = s.connection_round_state.lock().unwrap().new_round();
@@ -365,7 +367,7 @@ impl Collegamento {
     }
 
     fn manda_mouse(&self, mask: i32, x: i32, y: i32) {
-        crate::client::send_mouse(mask, x, y, false, false, false, false, &self.sess);
+        crate::client::send_mouse(mask, x, y, false, false, false, false, &*self.sess);
     }
 
     /// Posizione assoluta sullo schermo in uso, dalle coordinate dell'ultima immagine vista.
