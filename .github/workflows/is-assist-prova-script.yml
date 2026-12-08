@@ -77,3 +77,52 @@ jobs:
           Deve (@($i.programmi).Count -ge 1) 'inventario: programmi installati'
           Deve ($i.macchina.ram -gt 0) 'inventario: RAM'
           Remove-Item Env:IS_ASSIST_PROVA_RADICE, Env:IS_ASSIST_PROVA_CESTINO
+
+      - name: Prova della pulizia
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $r = Join-Path $env:RUNNER_TEMP 'prova-pulizia'
+          $voci = 'temp_utente', 'cache_browser', 'cestino', 'report_errori'
+          foreach ($v in $voci) { New-Item -ItemType Directory -Force "$r\$v\sotto" | Out-Null }
+          New-Item -ItemType Directory -Force "$r\Documenti" | Out-Null
+          Set-Content "$r\Documenti\IMPORTANTE.docx" 'non toccare'
+          Set-Content "$r\temp_utente\a.tmp" ('x' * 1000)
+          Set-Content "$r\temp_utente\sotto\b.tmp" ('x' * 2000)
+          Set-Content "$r\cache_browser\c.bin" ('x' * 4000)
+          Set-Content "$r\cestino\d.bin" ('x' * 3000)
+          Set-Content "$r\report_errori\e.wer" ('x' * 500)
+          # Una giunzione dentro la cartella da pulire che punta ai documenti: non va seguita.
+          cmd /c mklink /J "$r\temp_utente\collegamento" "$r\Documenti" | Out-Null
+          $script = Join-Path $PWD 'res\is-assist-azioni\pulizia.ps1'
+          function Lancia($params) {
+            $out = Join-Path $r ("out-" + [guid]::NewGuid().ToString('N') + '.json')
+            $env:IS_ASSIST_PARAMS = $params; $env:IS_ASSIST_OUT = $out; $env:IS_ASSIST_MINUTI = 5; $env:IS_ASSIST_PROVA_RADICE = $r
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script
+            if ($LASTEXITCODE -ne 0) { throw "script uscito con $LASTEXITCODE" }
+            return (Get-Content $out -Raw -Encoding UTF8 | ConvertFrom-Json)
+          }
+          function Deve($cond, $msg) { if (-not $cond) { throw "FALLITO: $msg" } else { Write-Host "ok: $msg" } }
+
+          $a = Lancia '{"tipo":"pulizia_anteprima"}'
+          $a | ConvertTo-Json -Depth 6 | Write-Host
+          $b = @{}; foreach ($x in @($a.voci)) { $b[$x.id] = $x.byte }
+          Deve ($b['temp_utente'] -ge 3000) 'anteprima: temp_utente pesa (file in sottocartella compresi)'
+          Deve ($b['cestino'] -ge 3000 -and $b['cache_browser'] -ge 4000) 'anteprima: cestino e cache'
+          Deve (-not $b.ContainsKey('miniature')) 'anteprima: le voci vuote non compaiono'
+          Deve ((Test-Path "$r\temp_utente\a.tmp") -and (Test-Path "$r\cestino\d.bin")) 'anteprima: non cancella niente'
+
+          $n = Lancia '{"tipo":"pulizia","voci":["temp_utente"],"conferma":false}'
+          Deve ($n.errore -like '*conferma*') 'senza conferma non fa niente'
+          Deve (Test-Path "$r\temp_utente\a.tmp") 'senza conferma: i file ci sono ancora'
+
+          $p = Lancia '{"tipo":"pulizia","voci":["temp_utente","cestino","..\\Documenti","tutto"],"conferma":true}'
+          $p | ConvertTo-Json -Depth 6 | Write-Host
+          Deve ($p.liberati -ge 6000) 'pulizia: spazio liberato'
+          Deve (-not (Test-Path "$r\temp_utente\a.tmp") -and -not (Test-Path "$r\temp_utente\sotto\b.tmp")) 'pulizia: temp_utente tolta'
+          Deve (-not (Test-Path "$r\cestino\d.bin")) 'pulizia: cestino svuotato perche scelto'
+          Deve (Test-Path "$r\cache_browser\c.bin") 'pulizia: la cache non scelta resta'
+          Deve (Test-Path "$r\report_errori\e.wer") 'pulizia: i report non scelti restano'
+          Deve (Test-Path "$r\Documenti\IMPORTANTE.docx") 'pulizia: i documenti non si toccano (giunzione non seguita)'
+          Deve (@($p.voci).Count -eq 2) 'pulizia: solo le voci dell elenco chiuso'
+          Remove-Item Env:IS_ASSIST_PROVA_RADICE
