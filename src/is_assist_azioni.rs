@@ -26,6 +26,23 @@ use std::{
 const SCRIPT: &str = include_str!("../res/is-assist-azioni/azioni.ps1");
 #[cfg(not(windows))]
 const SCRIPT: &str = include_str!("../res/is-assist-azioni/azioni.sh");
+/// La pulizia ha il suo script: l'unico che puo' cancellare, e solo dentro cartelle fisse.
+#[cfg(windows)]
+const SCRIPT_PULIZIA: &str = include_str!("../res/is-assist-azioni/pulizia.ps1");
+#[cfg(not(windows))]
+const SCRIPT_PULIZIA: &str = include_str!("../res/is-assist-azioni/pulizia.sh");
+
+/// Le voci della pulizia (elenco CHIUSO, uguale a quello di IS Hub) e come le legge il cliente.
+pub const VOCI_PULIZIA: [(&str, &str); 8] = [
+    ("temp_utente", "file temporanei"),
+    ("temp_sistema", "file temporanei di Windows"),
+    ("aggiornamenti_scaricati", "aggiornamenti di Windows gia scaricati"),
+    ("cache_browser", "cache dei browser"),
+    ("miniature", "miniature delle immagini"),
+    ("report_errori", "report degli errori"),
+    ("cache_programmi", "cache dei programmi"),
+    ("cestino", "Cestino"),
+];
 
 /// Il file letto dalla finestra di IS Assist (stessa cartella temporanea per lo stesso utente).
 pub const FILE_AVVISO: &str = "is-assist-azione.json";
@@ -42,6 +59,8 @@ pub enum Tipo {
     MappaDisco,
     CercaFile,
     Inventario,
+    PuliziaAnteprima,
+    Pulizia,
 }
 
 impl Tipo {
@@ -50,6 +69,8 @@ impl Tipo {
             "mappa_disco" => Some(Tipo::MappaDisco),
             "cerca_file" => Some(Tipo::CercaFile),
             "inventario" => Some(Tipo::Inventario),
+            "pulizia_anteprima" => Some(Tipo::PuliziaAnteprima),
+            "pulizia" => Some(Tipo::Pulizia),
             _ => None,
         }
     }
@@ -58,6 +79,8 @@ impl Tipo {
             Tipo::MappaDisco => "mappa_disco",
             Tipo::CercaFile => "cerca_file",
             Tipo::Inventario => "inventario",
+            Tipo::PuliziaAnteprima => "pulizia_anteprima",
+            Tipo::Pulizia => "pulizia",
         }
     }
     /// Quello che legge il cliente.
@@ -66,6 +89,8 @@ impl Tipo {
             Tipo::MappaDisco => "Analisi del disco",
             Tipo::CercaFile => "Ricerca di un file",
             Tipo::Inventario => "Inventario del computer",
+            Tipo::PuliziaAnteprima => "Controllo di cosa si puo pulire",
+            Tipo::Pulizia => "Pulizia del computer",
         }
     }
     fn timeout(self) -> Duration {
@@ -81,6 +106,17 @@ pub struct Azione {
     pub id: String,
     pub tipo: Tipo,
     pub parole: Vec<String>,
+    /// Solo per `Pulizia`: le voci scelte (elenco chiuso).
+    pub voci: Vec<String>,
+}
+
+/// Le voci come le vuole l'elenco chiuso: solo nomi noti, senza doppioni, nell'ordine dell'elenco.
+pub fn pulisci_voci(grezze: &[String]) -> Vec<String> {
+    VOCI_PULIZIA
+        .iter()
+        .filter(|(id, _)| grezze.iter().any(|g| g == id))
+        .map(|(id, _)| (*id).to_owned())
+        .collect()
 }
 
 /// Le parole come le vuole il server (2-60 caratteri, al massimo 10, senza
@@ -131,10 +167,27 @@ pub fn leggi_azione(v: &Value) -> Result<Azione, String> {
             return Err("nessuna parola da cercare".to_owned());
         }
     }
+    let mut voci = Vec::new();
+    if tipo == Tipo::Pulizia {
+        // La pulizia parte solo con la conferma esplicita del tecnico, scritta dal server
+        // (`conferma: true`) e solo per voci dell'elenco chiuso: una seconda barriera.
+        if v["parametri"]["conferma"] != Value::Bool(true) {
+            return Err("pulizia senza conferma".to_owned());
+        }
+        let grezze: Vec<String> = v["parametri"]["voci"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
+        voci = pulisci_voci(&grezze);
+        if voci.is_empty() {
+            return Err("nessuna voce da pulire".to_owned());
+        }
+    }
     Ok(Azione {
         id: id.to_owned(),
         tipo,
         parole,
+        voci,
     })
 }
 
@@ -151,7 +204,12 @@ impl Avviso {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let corpo = json!({ "azione": a.tipo.etichetta(), "dal": dal }).to_string();
+        let mut etichetta = a.tipo.etichetta().to_owned();
+        if a.tipo == Tipo::Pulizia {
+            let nomi: Vec<&str> = VOCI_PULIZIA.iter().filter(|(id, _)| a.voci.iter().any(|v| v == id)).map(|(_, n)| *n).collect();
+            etichetta = format!("{}: {}", etichetta, nomi.join(", "));
+        }
+        let corpo = json!({ "azione": etichetta, "dal": dal }).to_string();
         let _ = std::fs::write(file_avviso(), corpo);
         Avviso
     }
@@ -217,7 +275,7 @@ fn esegui_script(a: &Azione) -> Result<Value, String> {
     };
     // Con il segno dell'ordine dei byte: PowerShell 5 legge cosi' le lettere accentate.
     let mut testo = String::from('\u{feff}');
-    testo.push_str(SCRIPT);
+    testo.push_str(if matches!(a.tipo, Tipo::Pulizia | Tipo::PuliziaAnteprima) { SCRIPT_PULIZIA } else { SCRIPT });
     if let Err(e) = std::fs::write(&script, testo) {
         return Err(format!("non riesco a preparare il controllo: {e}"));
     }
@@ -232,7 +290,7 @@ fn esegui_script(a: &Azione) -> Result<Value, String> {
         cmd = Command::new(if std::path::Path::new(&exe).exists() { exe } else { "powershell.exe".to_owned() });
         cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(&script)
-            .env("IS_ASSIST_PARAMS", json!({ "tipo": a.tipo.nome(), "parole": a.parole }).to_string())
+            .env("IS_ASSIST_PARAMS", json!({ "tipo": a.tipo.nome(), "parole": a.parole, "voci": a.voci, "conferma": a.tipo == Tipo::Pulizia }).to_string())
             .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     #[cfg(not(windows))]
@@ -240,7 +298,9 @@ fn esegui_script(a: &Azione) -> Result<Value, String> {
         cmd = Command::new("/bin/sh");
         cmd.arg(&script)
             .env("IS_ASSIST_TIPO", a.tipo.nome())
-            .env("IS_ASSIST_PAROLE", a.parole.join("\n"));
+            .env("IS_ASSIST_PAROLE", a.parole.join("\n"))
+            .env("IS_ASSIST_VOCI", a.voci.join("\n"))
+            .env("IS_ASSIST_CONFERMA", if a.tipo == Tipo::Pulizia { "si" } else { "no" });
     }
     cmd.env("IS_ASSIST_OUT", &uscita)
         .env("IS_ASSIST_MINUTI", "18")
@@ -383,5 +443,44 @@ mod tests {
         for vietato in ["remove-item", "move-item", "set-content", "out-file", "rm -rf", "invoke-expression", "iex ", "invoke-webrequest", "start-process"] {
             assert!(!s.contains(vietato), "lo script contiene {vietato}");
         }
+    }
+
+    #[test]
+    fn pulizia_solo_con_conferma_e_voci_dell_elenco() {
+        let base = |conferma: Value, voci: Value| json!({"id": ID, "tipo": "pulizia", "parametri": {"conferma": conferma, "voci": voci}});
+        assert!(leggi_azione(&base(json!(false), json!(["temp_utente"]))).is_err());
+        assert!(leggi_azione(&base(json!("true"), json!(["temp_utente"]))).is_err());
+        assert!(leggi_azione(&json!({"id": ID, "tipo": "pulizia", "parametri": {"voci": ["temp_utente"]}})).is_err());
+        assert!(leggi_azione(&base(json!(true), json!([]))).is_err());
+        assert!(leggi_azione(&base(json!(true), json!(["C:\\Users", "..", "tutto"]))).is_err());
+        let a = leggi_azione(&base(json!(true), json!(["cestino", "temp_utente", "temp_utente", "C:\\x"]))).unwrap();
+        assert_eq!(a.tipo, Tipo::Pulizia);
+        assert_eq!(a.voci, vec!["temp_utente", "cestino"]);
+    }
+
+    #[test]
+    fn anteprima_non_ha_parametri_e_non_pulisce() {
+        let a = leggi_azione(&json!({"id": ID, "tipo": "pulizia_anteprima", "parametri": {"voci": ["cestino"], "conferma": true}})).unwrap();
+        assert_eq!(a.tipo, Tipo::PuliziaAnteprima);
+        assert!(a.voci.is_empty());
+    }
+
+    #[test]
+    fn le_voci_sono_quelle_di_is_hub() {
+        let ids: Vec<&str> = VOCI_PULIZIA.iter().map(|(i, _)| *i).collect();
+        assert_eq!(ids, vec!["temp_utente", "temp_sistema", "aggiornamenti_scaricati", "cache_browser", "miniature", "report_errori", "cache_programmi", "cestino"]);
+    }
+
+    #[test]
+    fn gli_script_di_pulizia_non_toccano_i_file_dell_utente() {
+        for (nome, s) in [("pulizia.sh", include_str!("../res/is-assist-azioni/pulizia.sh")), ("pulizia.ps1", include_str!("../res/is-assist-azioni/pulizia.ps1"))] {
+            let s = s.to_lowercase();
+            for vietato in ["documents", "desktop", "onedrive", "\\downloads", "/downloads", "rm -rf", "rm -r", "remove-item", "invoke-expression", "iex ", "invoke-webrequest", "start-process", "curl ", "sudo", "chmod", "format-volume"] {
+                assert!(!s.contains(vietato), "{nome} contiene {vietato}");
+            }
+        }
+        // E senza conferma non fanno niente.
+        assert!(include_str!("../res/is-assist-azioni/pulizia.sh").contains("IS_ASSIST_CONFERMA\" = \"si"));
+        assert!(include_str!("../res/is-assist-azioni/pulizia.ps1").contains("$p.conferma -ne $true"));
     }
 }
