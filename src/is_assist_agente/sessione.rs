@@ -245,11 +245,18 @@ impl InvokeUiSession for Gestore {
         std::ptr::null()
     }
     fn next_rgba(&self, _display: usize) {}
+    // Nella build con Flutter il tratto chiede anche questi due (l'agente non li usa).
+    #[cfg(all(feature = "vram", feature = "flutter"))]
+    fn on_texture(&self, _display: usize, _texture: *mut std::ffi::c_void) {}
     fn set_multiple_windows_session(&self, _sessions: Vec<WindowsSession>) {}
     fn set_current_display(&self, disp_idx: i32) {
         let mut s = self.c.blocca();
         s.corrente = disp_idx.max(0) as usize;
         self.c.cv.notify_all();
+    }
+    #[cfg(feature = "flutter")]
+    fn is_multi_ui_session(&self) -> bool {
+        false
     }
     fn update_record_status(&self, _start: bool) {}
     fn printer_request(&self, _id: i32, _path: String) {}
