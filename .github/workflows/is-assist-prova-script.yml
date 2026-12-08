@@ -6,6 +6,10 @@ name: IS Assist - prova script azioni
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - res/is-assist-azioni/**
+      - .github/workflows/is-assist-prova-script.yml
 
 permissions:
   contents: read
