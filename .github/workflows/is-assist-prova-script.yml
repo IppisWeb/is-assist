@@ -1,0 +1,75 @@
+# IS Assist (IppisWeb): prova dello script dei controlli del tecnico su Windows vero.
+# `res/is-assist-azioni/azioni.ps1` non si puo' provare sul Mac: qui gira con Windows
+# PowerShell 5.1 (lo stesso dei computer dei clienti) su file di prova (xlsx, docx,
+# csv in UTF-16, un finto Cestino con un file $I) e controlla il JSON. Solo a mano.
+name: IS Assist - prova script azioni
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prova:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: res/is-assist-azioni
+      - name: Prova degli script
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $r = Join-Path $env:RUNNER_TEMP 'prova'
+          New-Item -ItemType Directory -Force "$r\Documenti", "$r\cestino\S-1-5-21-1" | Out-Null
+          function Nuovo-Zip($file, $voci) {
+            $z = [IO.Compression.ZipFile]::Open($file, 'Create')
+            foreach ($k in $voci.Keys) { $e = $z.CreateEntry($k); $w = New-Object IO.StreamWriter($e.Open()); $w.Write($voci[$k]); $w.Close() }
+            $z.Dispose()
+          }
+          Nuovo-Zip "$r\Documenti\registro.xlsx" @{ 'xl/sharedStrings.xml' = '<sst><si><t>Registro TAGLIAFUOCO matricola 254789</t></si></sst>' }
+          Nuovo-Zip "$r\Documenti\verbale.docx" @{ 'word/document.xml' = '<w:document><w:p><w:r><w:t>TAGLIA</w:t></w:r><w:r><w:t>FUOCO</w:t></w:r></w:p></w:document>' }
+          [IO.File]::WriteAllText("$r\Documenti\vecchio.csv", "a;b`r`nserramenti;254.789`r`n", [Text.Encoding]::Unicode)
+          Set-Content "$r\Documenti\Elenco tagliafuoco.txt" 'niente'
+          Set-Content "$r\Documenti\estraneo.csv" 'niente di utile'
+          # Un file $I del Cestino, versione 2: versione, dimensione, data (FILETIME), lunghezza in caratteri, percorso UTF-16
+          $perc = 'C:\Clienti\Rossi\Registro tagliafuoco 2025.xlsx'
+          $ms = New-Object IO.MemoryStream
+          $bw = New-Object IO.BinaryWriter($ms)
+          $bw.Write([int64]2); $bw.Write([int64]48213); $bw.Write([DateTime]::new(2026, 12, 1, 9, 30, 0, [DateTimeKind]::Utc).ToFileTimeUtc()); $bw.Write([int32]($perc.Length + 1))
+          $bw.Write([Text.Encoding]::Unicode.GetBytes($perc + [char]0)); $bw.Flush()
+          [IO.File]::WriteAllBytes("$r\cestino\S-1-5-21-1\`$IABC123.xlsx", $ms.ToArray())
+          Set-Content "$r\cestino\S-1-5-21-1\`$RABC123.xlsx" 'contenuto'
+
+          $script = Join-Path $PWD 'res\is-assist-azioni\azioni.ps1'
+          function Lancia($params, $minuti) {
+            $out = Join-Path $r ("out-" + [guid]::NewGuid().ToString('N') + '.json')
+            $env:IS_ASSIST_PARAMS = $params; $env:IS_ASSIST_OUT = $out; $env:IS_ASSIST_MINUTI = $minuti
+            $env:IS_ASSIST_PROVA_RADICE = "$r\Documenti"; $env:IS_ASSIST_PROVA_CESTINO = "$r\cestino"
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script
+            if ($LASTEXITCODE -ne 0) { throw "script uscito con $LASTEXITCODE" }
+            return (Get-Content $out -Raw -Encoding UTF8 | ConvertFrom-Json)
+          }
+          function Deve($cond, $msg) { if (-not $cond) { throw "FALLITO: $msg" } else { Write-Host "ok: $msg" } }
+
+          $c = Lancia '{"tipo":"cerca_file","parole":["tagliafuoco","254.789"]}' 5
+          $c | ConvertTo-Json -Depth 6 | Write-Host
+          Deve (@($c.trovati | Where-Object { $_.come -eq 'dentro' -and $_.percorso -like '*registro.xlsx' }).Count -eq 1) 'cerca dentro xlsx'
+          Deve (@($c.trovati | Where-Object { $_.come -eq 'dentro' -and $_.percorso -like '*verbale.docx' }).Count -eq 1) 'cerca dentro docx (parola spezzata tra due blocchi)'
+          Deve (@($c.trovati | Where-Object { $_.come -eq 'dentro' -and $_.percorso -like '*vecchio.csv' }).Count -eq 1) 'cerca dentro csv in UTF-16'
+          Deve (@($c.trovati | Where-Object { $_.come -eq 'nome' -and $_.percorso -like '*Elenco tagliafuoco.txt' }).Count -eq 1) 'cerca nel nome'
+          Deve (@($c.trovati | Where-Object { $_.percorso -like '*estraneo.csv' }).Count -eq 0) 'non trova i file estranei'
+          $ce = @($c.trovati | Where-Object { $_.come -eq 'cestino' })
+          Deve ($ce.Count -eq 1 -and $ce[0].percorso -eq 'C:\Clienti\Rossi\Registro tagliafuoco 2025.xlsx') 'Cestino: percorso originale dal file $I'
+          Deve ($ce[0].eliminato -like '2026-12-01T09:30:00*') 'Cestino: data di eliminazione'
+          Deve ($ce[0].ancora_nel_cestino -eq $true) 'Cestino: il file $R c e'
+
+          $m = Lancia '{"tipo":"mappa_disco"}' 1
+          Deve (@($m.unita).Count -ge 1) 'mappa: ci sono le unita'
+          Deve (@($m.dischi_fisici).Count -ge 0 -and $m.sistema.nome) 'mappa: sistema'
+          $i = Lancia '{"tipo":"inventario"}' 1
+          Deve (@($i.programmi).Count -ge 1) 'inventario: programmi installati'
+          Deve ($i.macchina.ram -gt 0) 'inventario: RAM'
+          Remove-Item Env:IS_ASSIST_PROVA_RADICE, Env:IS_ASSIST_PROVA_CESTINO
