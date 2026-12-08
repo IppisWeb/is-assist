@@ -132,12 +132,60 @@ fn code_from_exe_name() -> Option<String> {
     let exe = std::env::var(crate::common::PORTABLE_APPNAME_RUNTIME_ENV_KEY)
         .ok()
         .or_else(|| std::env::current_exe().ok()?.to_str().map(str::to_owned))?;
-    code_from_name(&exe)
+    code_from_name(&exe).or_else(|| code_from_zone_identifier(&exe))
+}
+
+/// The help download is saved as plain `IS Assist.exe` (a code in the file name
+/// looked like malware to customers). Chrome and Edge keep the download URL in
+/// the file's `Zone.Identifier` stream ("Mark of the Web"), and the code is in
+/// that URL.
+#[cfg(windows)]
+fn code_from_zone_identifier(exe: &str) -> Option<String> {
+    let bytes = std::fs::read(format!("{exe}:Zone.Identifier")).ok()?;
+    let text = match bytes.strip_prefix(&[0xFF, 0xFE]) {
+        Some(utf16) => String::from_utf16_lossy(
+            &utf16
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect::<Vec<_>>(),
+        ),
+        None => String::from_utf8_lossy(&bytes).into_owned(),
+    };
+    code_from_zone_text(&text)
+}
+
+#[cfg(any(windows, test))]
+fn code_from_zone_text(text: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let url = line.trim().strip_prefix("HostUrl=")?;
+        let rest = url.strip_prefix("https://assist.ippisweb.com/scarica/aiuto/")?;
+        let (code, tail) = rest.split_once('/')?;
+        let valid = code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        (valid && (16..=128).contains(&code.len()) && tail.ends_with(".exe"))
+            .then(|| code.to_owned())
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::code_from_name;
+    use super::{code_from_name, code_from_zone_text};
+
+    #[test]
+    fn pairing_code_from_download_url() {
+        let c = "AbCdEfGhIjKlMnOpQrStUv12_-x";
+        let zone = format!(
+            "[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://ippisweb.com/aiuto/tok\r\nHostUrl=https://assist.ippisweb.com/scarica/aiuto/{c}/IS-Assist.exe\r\n"
+        );
+        assert_eq!(code_from_zone_text(&zone).as_deref(), Some(c));
+        assert_eq!(code_from_name("C:\\Users\\a\\Downloads\\IS Assist.exe"), None);
+        assert_eq!(code_from_zone_text("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=about:internet\r\n"), None);
+        assert_eq!(
+            code_from_zone_text(&format!("HostUrl=https://evil.example/scarica/aiuto/{c}/IS-Assist.exe")),
+            None
+        );
+    }
 
     #[test]
     fn pairing_code_only_from_help_downloads() {
