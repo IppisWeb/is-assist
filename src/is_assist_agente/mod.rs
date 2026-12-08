@@ -9,9 +9,9 @@
 //! con la nostra chiave: il cliente vede la richiesta «Accetta» e senza il suo clic
 //! non passa niente. Ogni comando resta nel registro `agente.log` accanto ai file scaricati.
 
-pub mod comandi;
-pub mod fronte;
-pub mod sessione;
+mod comandi;
+mod fronte;
+mod sessione;
 
 use comandi::*;
 use hbb_common::rendezvous_proto::ConnType;
@@ -28,10 +28,10 @@ use std::{
 };
 
 /// Dopo tanto tempo senza comandi il collegamento si chiude da solo.
-pub const INATTIVITA_MAX: Duration = Duration::from_secs(30 * 60);
+pub(crate) const INATTIVITA_MAX: Duration = Duration::from_secs(30 * 60);
 const ATTESA_ACCETTA: Duration = Duration::from_secs(120);
 
-pub struct Risposta {
+pub(crate) struct Risposta {
     pub testo: String,
     pub immagine: Option<Vec<u8>>,
 }
@@ -42,7 +42,7 @@ impl Risposta {
     }
 }
 
-pub struct Agente {
+pub(crate) struct Agente {
     dati: PathBuf,
     desk: Mutex<Option<Arc<Collegamento>>>,
     file: Mutex<Option<Arc<Collegamento>>>,
@@ -53,7 +53,7 @@ pub struct Agente {
 }
 
 /// La cartella dei dati dell'agente (registro e file scaricati), fuori dal repo.
-pub fn cartella_dati() -> PathBuf {
+pub(crate) fn cartella_dati() -> PathBuf {
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".to_owned());
     #[cfg(target_os = "macos")]
     let base = PathBuf::from(home).join("Library/Application Support/IS-Assist-Agente");
@@ -295,7 +295,7 @@ impl Agente {
 }
 
 /// RGBA -> PNG alla misura richiesta.
-pub fn codifica_png(rgba: &[u8], w: u32, h: u32, nw: u32, nh: u32) -> Result<Vec<u8>, String> {
+pub(crate) fn codifica_png(rgba: &[u8], w: u32, h: u32, nw: u32, nh: u32) -> Result<Vec<u8>, String> {
     use image::{imageops, ImageBuffer, ImageOutputFormat, Rgba};
     let img: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::from_raw(w, h, rgba.to_vec()).ok_or("Immagine non valida.")?;
     let img = if (nw, nh) != (w, h) { imageops::resize(&img, nw, nh, imageops::FilterType::Triangle) } else { img };
