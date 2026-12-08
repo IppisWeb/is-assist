@@ -41,6 +41,8 @@ class _IsAssistClienteHomeState extends State<IsAssistClienteHome> {
   bool _fermo = false;
   SvcStatus _stato = SvcStatus.connecting;
   String _id = '';
+  // Il controllo in sola lettura che il tecnico ha avviato su questo computer (vuoto = nessuno).
+  String _azione = '';
 
   bool get _permessiOk => _schermo && _accessibilita;
 
@@ -71,8 +73,10 @@ class _IsAssistClienteHomeState extends State<IsAssistClienteHome> {
     } catch (_) {}
     stateGlobal.svcStatus.value = stato;
     final id = gFFI.serverModel.serverId.text;
+    final azione = _leggiAzione();
     if (!mounted) return;
-    if (schermo != _schermo ||
+    if (azione != _azione ||
+        schermo != _schermo ||
         accessibilita != _accessibilita ||
         fermo != _fermo ||
         stato != _stato ||
@@ -83,9 +87,62 @@ class _IsAssistClienteHomeState extends State<IsAssistClienteHome> {
         _fermo = fermo;
         _stato = stato;
         _id = id;
+        _azione = azione;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) => widget.onResize());
     }
+  }
+
+  /// `is-assist-azione.json` nella cartella temporanea: lo scrive IS Assist
+  /// (src/is_assist_azioni.rs) finché un controllo del tecnico gira. Più vecchio
+  /// di 30 minuti = rimasto per un arresto brusco, si ignora.
+  static String _leggiAzione() {
+    try {
+      final f = File(
+          '${Directory.systemTemp.path}${Platform.pathSeparator}is-assist-azione.json');
+      if (!f.existsSync()) return '';
+      final m = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+      final dal = (m['dal'] as num?)?.toInt() ?? 0;
+      final adesso = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      if (dal == 0 || adesso - dal > 30 * 60) return '';
+      return (m['azione'] as String?) ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Widget _avvisoAzione(Color testo) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: kColorWarn.withOpacity(0.14),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: kColorWarn.withOpacity(0.6)),
+      ),
+      child: Row(
+        children: [
+          const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text.rich(
+              TextSpan(children: [
+                const TextSpan(text: 'Il tecnico sta facendo: '),
+                TextSpan(
+                    text: _azione,
+                    style: const TextStyle(fontWeight: FontWeight.w700)),
+                const TextSpan(
+                    text: '. Solo lettura: non cambia né cancella nulla.'),
+              ]),
+              style: TextStyle(fontSize: 12.5, height: 1.4, color: testo),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   void _apriSchermo() {
@@ -122,6 +179,10 @@ class _IsAssistClienteHomeState extends State<IsAssistClienteHome> {
         children: [
           _intestazione(testo),
           const SizedBox(height: 18),
+          if (_azione.isNotEmpty) ...[
+            _avvisoAzione(testo),
+            const SizedBox(height: 14),
+          ],
           if (_permessiOk) _pronto(testo) else _permessi(testo),
           const SizedBox(height: 14),
           _piede(testo),
