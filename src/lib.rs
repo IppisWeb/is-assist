@@ -24,6 +24,8 @@ pub mod common;
 pub mod is_assist;
 pub mod is_assist_azioni;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod is_assist_ishub;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod is_assist_agente;
 #[cfg(not(any(target_os = "ios")))]
 pub mod ipc;

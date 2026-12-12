@@ -2878,7 +2878,10 @@ impl Connection {
             });
             #[cfg(all(windows, feature = "flutter"))]
             std::thread::spawn(move || {
-                if crate::is_server() && !crate::check_process("--tray", false) {
+                if crate::is_server()
+                    && !crate::is_assist_ishub::attivo()
+                    && !crate::check_process("--tray", false)
+                {
                     crate::platform::run_as_user(vec!["--tray"]).ok();
                 }
             });
@@ -6410,6 +6413,10 @@ async fn start_ipc(
 ) -> ResultType<()> {
     use hbb_common::anyhow::anyhow;
 
+    // IS Assist dentro IS Hub: niente connection manager, l'ok lo chiede a IS Hub.
+    if crate::is_assist_ishub::attivo() {
+        return crate::is_assist_ishub::ponte(rx_to_cm, tx_from_cm).await;
+    }
     loop {
         if !crate::platform::is_prelogin() {
             break;
