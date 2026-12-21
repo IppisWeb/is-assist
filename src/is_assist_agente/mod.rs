@@ -8,8 +8,14 @@
 //! Il collegamento e' la sessione normale di IS Assist verso `assist.ippisweb.com`
 //! con la nostra chiave: il cliente vede la richiesta «Accetta» e senza il suo clic
 //! non passa niente. Ogni comando resta nel registro `agente.log` accanto ai file scaricati.
+//!
+//! Con `IS_ASSIST_ELENCO_CHIUSO=1` (spenta di serie) ogni comando, da qualunque parte
+//! arrivi, passa dall'elenco chiuso di IS Hub (`elenco_chiuso.rs`, P10-17) e resta a secco:
+//! fuori elenco si rifiuta, in elenco si descrive senza eseguirlo. `elenco` e `verifica`
+//! leggono lo schema e controllano comandi senza collegarsi a niente.
 
 mod comandi;
+mod elenco_chiuso;
 mod fronte;
 mod sessione;
 
@@ -50,6 +56,8 @@ pub(crate) struct Agente {
     lavoro: AtomicI32,
     /// Un comando alla volta: lo schermo del cliente e' uno solo.
     uno_alla_volta: Mutex<()>,
+    /// La modalita' a elenco chiuso e a secco (P10-17): `None` = spenta (di serie).
+    elenco_chiuso: Option<elenco_chiuso::ElencoChiuso>,
 }
 
 /// La cartella dei dati dell'agente (registro e file scaricati), fuori dal repo.
@@ -80,6 +88,7 @@ impl Agente {
             ultimo_uso: Mutex::new(Instant::now()),
             lavoro: AtomicI32::new(1000),
             uno_alla_volta: Mutex::new(()),
+            elenco_chiuso: elenco_chiuso::ElencoChiuso::da_ambiente(),
         })
     }
 
@@ -133,7 +142,12 @@ impl Agente {
             _ => format!("{} {}", comando, v.to_string().chars().take(200).collect::<String>()),
         };
         self.registra(&sintesi);
-        let r = self.esegui_comando(&comando, v);
+        // A elenco chiuso niente arriva a `esegui_comando`: ne' i comandi fuori elenco
+        // (anche se li ordina il server) ne' quelli in elenco, che restano a secco.
+        let r = match &self.elenco_chiuso {
+            Some(elenco) => elenco.a_secco(v).map(Risposta::testo),
+            None => self.esegui_comando(&comando, v),
+        };
         if let Err(e) = &r {
             self.registra(&format!("errore: {e}"));
         }
@@ -309,6 +323,15 @@ pub(crate) fn codifica_png(rgba: &[u8], w: u32, h: u32, nw: u32, nh: u32) -> Res
 /// Il punto d'ingresso del programma `is-assist-agente`.
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Solo lettura dello schema e verifica a secco: prima di tutto, senza rete ne' configurazione.
+    match args.first().map(String::as_str) {
+        Some("elenco") => {
+            println!("{:#}", elenco_chiuso::schema());
+            return 0;
+        }
+        Some("verifica") => return elenco_chiuso::verifica(std::io::stdin().lock(), &mut std::io::stdout(), &args[1..]),
+        _ => {}
+    }
     if crate::common::global_init() {
         crate::load_custom_client();
     }
@@ -317,7 +340,7 @@ pub fn main() -> i32 {
         Some("demone") => fronte::demone(Agente::nuovo(), args.get(1).and_then(|p| p.parse().ok())),
         _ => {
             eprintln!(
-                "IS Assist per Claude\n\n  is-assist-agente mcp              server MCP (stdio) per Claude Code\n  is-assist-agente demone [porta]   comandi su 127.0.0.1 con segreto locale (prove a mano)\n"
+                "IS Assist per Claude\n\n  is-assist-agente mcp              server MCP (stdio) per Claude Code\n  is-assist-agente demone [porta]   comandi su 127.0.0.1 con segreto locale (prove a mano)\n  is-assist-agente elenco           l'elenco chiuso dei comandi (schema di IS Hub, sola lettura)\n  is-assist-agente verifica [radice...]  un comando JSON per riga da stdin: verdetto a secco, nessun collegamento\n\n  IS_ASSIST_ELENCO_CHIUSO=1         ogni comando passa dall'elenco chiuso e resta a secco (non si esegue)\n"
             );
             2
         }
@@ -341,5 +364,35 @@ mod tests {
         let img = image::load_from_memory(&png).unwrap();
         assert_eq!((img.width(), img.height()), (4, 2));
         assert!(codifica_png(&rgba[..10], 8, 4, 4, 2).is_err());
+    }
+
+    #[test]
+    fn elenco_chiuso_a_secco_nel_motore() {
+        let a = Agente::nuovo();
+        let a = Agente {
+            dati: a.dati.clone(),
+            desk: Mutex::new(None),
+            file: Mutex::new(None),
+            ultimo_uso: Mutex::new(Instant::now()),
+            lavoro: AtomicI32::new(1000),
+            uno_alla_volta: Mutex::new(()),
+            elenco_chiuso: Some(elenco_chiuso::ElencoChiuso::default()),
+        };
+        // Fuori elenco: rifiutato, anche se ordinato dal server.
+        let e = a.esegui(&json!({ "versione": 1, "comando": "shell", "origine": "server" })).err().unwrap();
+        assert!(e.contains("comando non in elenco"), "{e}");
+        assert!(a.esegui(&json!({ "versione": 1, "comando": "stato", "approvato": true })).is_err());
+        // In elenco: descritto e NON eseguito (nessun collegamento aperto).
+        let r = a.esegui(&json!({ "versione": 1, "comando": "connetti", "id": "487472421" })).unwrap();
+        assert!(r.testo.contains("NON eseguito") && r.immagine.is_none(), "{}", r.testo);
+        assert!(a.desk.lock().unwrap().is_none() && a.file.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn parole_e_voci_come_le_azioni_del_tecnico() {
+        let grezze: Vec<String> = ["  tagliafuoco ", "TAGLIAFUOCO", "a", "254.789", "san\u{0}\ngiovanni", "x".repeat(80).as_str()].iter().map(|s| s.to_string()).collect();
+        assert_eq!(elenco_chiuso::pulisci_parole(&grezze), crate::is_assist_azioni::pulisci_parole(&grezze));
+        let voci: Vec<&str> = crate::is_assist_azioni::VOCI_PULIZIA.iter().map(|(id, _)| *id).collect();
+        assert_eq!(voci, elenco_chiuso::VOCI_PULIZIA);
     }
 }

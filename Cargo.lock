@@ -7171,6 +7171,7 @@ dependencies = [
  "totp-rs",
  "tray-icon",
  "ttf-parser",
+ "unicode-normalization",
  "url",
  "uuid",
  "virtual_display",
