@@ -61,6 +61,8 @@ base = { path = "libs/base" }
 serde_derive = "1.0"
 serde = "1.0"
 serde_json = "1.0"
+# P10-17: forma NFKC dei percorsi nell'elenco chiuso di is-assist-agente (gia' nel Cargo.lock).
+unicode-normalization = "0.1"
 serde_repr = "0.1"
 cfg-if = "1.0"
 lazy_static = "1.4"
