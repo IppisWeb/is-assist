@@ -3,6 +3,7 @@
 //! - HTTP su 127.0.0.1 con un segreto locale, per prove a mano.
 
 use super::{Agente, Risposta};
+use crate::is_assist_stop;
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -13,9 +14,10 @@ use std::{
 
 fn avvia_guardia(a: &Arc<Agente>) {
     let a = a.clone();
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(30));
-        a.controlla_inattivita();
+    // Lo stop locale: scorciatoia da tastiera oppure `is-assist-agente ferma`.
+    let richieste = is_assist_stop::Richieste::da_ora(&super::cartella_dati());
+    std::thread::spawn(move || {
+        is_assist_stop::guardia(richieste, is_assist_stop::tasti_premuti, || true, || a.controlla_inattivita(), || a.ferma());
     });
 }
 

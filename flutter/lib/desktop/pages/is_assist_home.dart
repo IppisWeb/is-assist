@@ -24,6 +24,26 @@ const _kAzzurro = Color(0xFF2FA7F4);
 const _kBlu = Color(0xFF1A7FC8);
 const _kVerde = Color(0xFF2DB784);
 
+/// Quello che dice l'indicatore. `fermabile` = il motore ascolta lo stop locale.
+class _Azione {
+  final String testo;
+  final bool solaLettura;
+  final bool fermabile;
+  const _Azione(this.testo,
+      {this.solaLettura = false, this.fermabile = false});
+  static const nessuna = _Azione('');
+
+  @override
+  bool operator ==(Object other) =>
+      other is _Azione &&
+      other.testo == testo &&
+      other.solaLettura == solaLettura &&
+      other.fermabile == fermabile;
+
+  @override
+  int get hashCode => Object.hash(testo, solaLettura, fermabile);
+}
+
 class IsAssistClienteHome extends StatefulWidget {
   /// Chiamata dopo ogni cambio di altezza: la finestra si adatta.
   final VoidCallback onResize;
@@ -41,8 +61,9 @@ class _IsAssistClienteHomeState extends State<IsAssistClienteHome> {
   bool _fermo = false;
   SvcStatus _stato = SvcStatus.connecting;
   String _id = '';
-  // Il controllo in sola lettura che il tecnico ha avviato su questo computer (vuoto = nessuno).
-  String _azione = '';
+  // Cosa sta facendo il tecnico su questo computer (vuoto = niente).
+  _Azione _azione = _Azione.nessuna;
+  bool _stopChiesto = false;
 
   bool get _permessiOk => _schermo && _accessibilita;
 
@@ -88,26 +109,49 @@ class _IsAssistClienteHomeState extends State<IsAssistClienteHome> {
         _stato = stato;
         _id = id;
         _azione = azione;
+        if (azione.testo.isEmpty) _stopChiesto = false;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) => widget.onResize());
     }
   }
 
+  static File _fileTemporaneo(String nome) =>
+      File('${Directory.systemTemp.path}${Platform.pathSeparator}$nome');
+
   /// `is-assist-azione.json` nella cartella temporanea: lo scrive IS Assist
-  /// (src/is_assist_azioni.rs) finché un controllo del tecnico gira. Più vecchio
-  /// di 30 minuti = rimasto per un arresto brusco, si ignora.
-  static String _leggiAzione() {
+  /// (src/is_assist_stop.rs) finché un controllo del tecnico gira e, con lo stop
+  /// locale acceso, per tutto il collegamento. Rimasto per un arresto brusco =
+  /// si ignora: dopo 2 minuti senza `vivo`, o 30 minuti dall'inizio se `vivo` non c'è.
+  static _Azione _leggiAzione() {
     try {
-      final f = File(
-          '${Directory.systemTemp.path}${Platform.pathSeparator}is-assist-azione.json');
-      if (!f.existsSync()) return '';
+      final f = _fileTemporaneo('is-assist-azione.json');
+      if (!f.existsSync()) return _Azione.nessuna;
       final m = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
       final dal = (m['dal'] as num?)?.toInt() ?? 0;
+      final vivo = (m['vivo'] as num?)?.toInt();
       final adesso = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      if (dal == 0 || adesso - dal > 30 * 60) return '';
-      return (m['azione'] as String?) ?? '';
+      if (dal == 0) return _Azione.nessuna;
+      if (vivo != null ? adesso - vivo > 2 * 60 : adesso - dal > 30 * 60) {
+        return _Azione.nessuna;
+      }
+      return _Azione((m['azione'] as String?) ?? '',
+          solaLettura: m['sola_lettura'] == true,
+          fermabile: m['fermabile'] == true);
     } catch (_) {
-      return '';
+      return _Azione.nessuna;
+    }
+  }
+
+  /// Lo stop locale: il motore guarda questo file dieci volte al secondo, chiude
+  /// i collegamenti e interrompe il controllo in corso. Non serve la rete.
+  void _ferma() {
+    try {
+      _fileTemporaneo('is-assist-stop.json')
+          .writeAsStringSync('{}', flush: true);
+      setState(() => _stopChiesto = true);
+    } catch (e) {
+      debugPrint('IS Assist stop: $e');
+      showToast('Non riesco a fermare da qui: premi «Esci».');
     }
   }
 
@@ -120,26 +164,62 @@ class _IsAssistClienteHomeState extends State<IsAssistClienteHome> {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: kColorWarn.withOpacity(0.6)),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const SizedBox(
-              width: 16,
-              height: 16,
-              child: CircularProgressIndicator(strokeWidth: 2)),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text.rich(
-              TextSpan(children: [
-                const TextSpan(text: 'Il tecnico sta facendo: '),
-                TextSpan(
-                    text: _azione,
-                    style: const TextStyle(fontWeight: FontWeight.w700)),
-                const TextSpan(
-                    text: '. Solo lettura: non cambia né cancella nulla.'),
-              ]),
-              style: TextStyle(fontSize: 12.5, height: 1.4, color: testo),
-            ),
+          Row(
+            children: [
+              const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2)),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text.rich(
+                  TextSpan(children: [
+                    const TextSpan(text: 'Il tecnico sta facendo: '),
+                    TextSpan(
+                        text: _azione.testo,
+                        style: const TextStyle(fontWeight: FontWeight.w700)),
+                    TextSpan(
+                        text: _azione.solaLettura
+                            ? '. Solo lettura: non cambia né cancella nulla.'
+                            : '.'),
+                  ]),
+                  style: TextStyle(fontSize: 12.5, height: 1.4, color: testo),
+                ),
+              ),
+            ],
           ),
+          if (_azione.fermabile) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              height: 36,
+              child: ElevatedButton(
+                onPressed: _stopChiesto ? null : _ferma,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFC93A4A),
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(18)),
+                ),
+                child: Text(_stopChiesto ? 'Sto fermando…' : 'Ferma subito',
+                    style: const TextStyle(fontSize: 13)),
+              ),
+            ),
+            // Su Linux la scorciatoia non c'è: restano il pulsante e l'icona in barra.
+            if (isMacOS || isWindows) ...[
+              const SizedBox(height: 6),
+              Text(
+                  isMacOS
+                      ? 'Oppure premi Control + Opzione + Maiusc + S, da qualunque programma.'
+                      : 'Oppure premi Ctrl + Alt + Maiusc + S, da qualunque programma.',
+                  style: TextStyle(
+                      fontSize: 11.5, color: testo.withOpacity(0.7))),
+            ],
+          ],
         ],
       ),
     );
@@ -179,7 +259,7 @@ class _IsAssistClienteHomeState extends State<IsAssistClienteHome> {
         children: [
           _intestazione(testo),
           const SizedBox(height: 18),
-          if (_azione.isNotEmpty) ...[
+          if (_azione.testo.isNotEmpty) ...[
             _avvisoAzione(testo),
             const SizedBox(height: 14),
           ],

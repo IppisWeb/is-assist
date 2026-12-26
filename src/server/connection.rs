@@ -2882,7 +2882,7 @@ impl Connection {
             #[cfg(all(windows, feature = "flutter"))]
             std::thread::spawn(move || {
                 if crate::is_server()
-                    && !crate::is_assist_ishub::attivo()
+                    && (!crate::is_assist_ishub::attivo() || crate::is_assist_stop::attivo())
                     && !crate::check_process("--tray", false)
                 {
                     crate::platform::run_as_user(vec!["--tray"]).ok();
@@ -7034,6 +7034,7 @@ mod raii {
                 printer,
             });
             Self::check_wake_lock();
+            Self::indicatore_e_stop();
             use std::sync::Once;
             static _ONCE: Once = Once::new();
             _ONCE.call_once(|| {
@@ -7046,6 +7047,30 @@ mod raii {
                     .on_connection_open(conn_id);
             }
             Self(conn_id, conn_type)
+        }
+
+        /// IS Assist (P10-18): l'indicatore segue i collegamenti aperti, lo stop locale li chiude tutti.
+        fn indicatore_e_stop() {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            crate::is_assist_stop::collegamenti_cambiati(
+                || AUTHED_CONNS.lock().unwrap().len(),
+                Self::chiudi_tutti,
+            );
+        }
+
+        /// Prima si dimenticano le sessioni in memoria (con quelle si rientra entro 30 secondi
+        /// senza «Accetta»), poi si chiudono i collegamenti.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        fn chiudi_tutti() {
+            SESSIONS.lock().unwrap().clear();
+            #[cfg(feature = "flutter")]
+            {
+                SWITCH_SIDES_UUID.lock().unwrap().clear();
+                PENDING_SWITCH_SIDES_UUID.lock().unwrap().clear();
+            }
+            password::update_temporary_password();
+            let aperti = AUTHED_CONNS.lock().unwrap().iter().map(|c| c.conn_id).collect();
+            crate::hbbs_http::sync::chiudi_collegamenti(aperti);
         }
 
         fn check_wake_lock() {
@@ -7192,6 +7217,7 @@ mod raii {
                 }
             }
             Self::check_wake_lock();
+            Self::indicatore_e_stop();
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
                 use crate::whiteboard;
