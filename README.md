@@ -1,3 +1,5 @@
+> **IS Assist (IppisWeb):** questo repository è una versione modificata di [RustDesk](https://github.com/rustdesk/rustdesk), distribuita con licenza GNU AGPLv3 ([`LICENCE`](LICENCE)). Cosa cambia e come si compila: [`IS-ASSIST.md`](IS-ASSIST.md). Quello che segue è il README originale di RustDesk.
+
 <p align="center">
   <img src="res/logo-header.svg" alt="RustDesk - Your remote desktop"><br>
   <a href="#raw-steps-to-build">Build</a> •

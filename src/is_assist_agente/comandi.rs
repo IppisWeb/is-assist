@@ -265,8 +265,8 @@ mod tests {
 
     #[test]
     fn id_cliente() {
-        assert_eq!(leggi_id("487 472 421").unwrap(), "487472421");
-        assert!(leggi_id("487472421@server").is_err());
+        assert_eq!(leggi_id("123 456 789").unwrap(), "123456789");
+        assert!(leggi_id("123456789@server").is_err());
         assert!(leggi_id("12345").is_err());
         assert!(leggi_id("abcdefg").is_err());
     }
