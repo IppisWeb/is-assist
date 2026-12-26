@@ -91,6 +91,14 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
+      # Dal 26/12/2026 il Git Bash dell'immagine windows-2022 non ha più unzip: senza,
+      # flutter-action non scompatta Flutter e il passo dopo non trova «flutter».
+      - name: unzip per flutter-action
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) { choco install unzip -y --no-progress }
+          unzip -v | Select-Object -First 1
+
       - name: Install flutter
         uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
         with:
@@ -236,8 +244,15 @@ jobs:
           submodules: recursive
 
       - name: Install build runtime
+        timeout-minutes: 30
         run: |
-          brew install llvm create-dmg
+          # Su Intel Homebrew non ha più pacchetti precompilati: llvm si compilerebbe
+          # da zero per ore (26/12 bloccato più di 3 ore). Per bindgen basta il libclang di Xcode.
+          if [ "${{ matrix.job.arch }}" = "x86_64" ]; then
+              brew install create-dmg
+          else
+              brew install llvm create-dmg
+          fi
           if command -v pkg-config &>/dev/null; then
               echo "pkg-config is already installed"
           else
