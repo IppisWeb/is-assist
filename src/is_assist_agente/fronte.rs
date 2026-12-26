@@ -13,6 +13,13 @@ use std::{
 };
 
 fn avvia_guardia(a: &Arc<Agente>) {
+    if a.limiti.is_some() {
+        let a = a.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(1));
+            a.controlla_battito();
+        });
+    }
     let a = a.clone();
     // Lo stop locale: scorciatoia da tastiera oppure `is-assist-agente ferma`.
     let richieste = is_assist_stop::Richieste::da_ora(&super::cartella_dati());
@@ -49,6 +56,22 @@ pub(crate) fn strumenti() -> Value {
     ])
 }
 
+/// Con `IS_ASSIST_LIMITI=1` i comandi vogliono la chiave, e `schermata` non c'e': un'immagine
+/// del cliente non va a un modello cloud. Senza immagine non ci sono nemmeno clic e scorri.
+fn strumenti_nei_limiti() -> Value {
+    let mut t = strumenti();
+    if let Some(elenco) = t.as_array_mut() {
+        elenco.retain(|x| !matches!(x["name"].as_str(), Some("schermata" | "clic" | "scorri")));
+        for x in elenco.iter_mut().filter(|x| x["name"].as_str().map_or(false, super::limiti::serve_chiave)) {
+            x["inputSchema"]["properties"]["chiave"] = json!({ "type": "string", "description": "Una chiave nuova per ogni comando (16-128 caratteri). Con la stessa chiave il comando non si ripete: se l'esito e' incerto non rifarlo." });
+            if let Some(r) = x["inputSchema"]["required"].as_array_mut() {
+                r.push(json!("chiave"));
+            }
+        }
+    }
+    t
+}
+
 fn contenuto(r: Result<Risposta, String>) -> Value {
     match r {
         Ok(r) => {
@@ -73,7 +96,7 @@ fn risposta_mcp(a: &Agente, richiesta: &Value) -> Option<Value> {
             "instructions": "Collegamento al computer di un cliente IppisWeb con IS Assist. Si parte da «connetti»; il cliente deve premere «Accetta». Fai «termina» a fine intervento."
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": strumenti() })),
+        "tools/list" => Ok(json!({ "tools": if a.limiti.is_some() { strumenti_nei_limiti() } else { strumenti() } })),
         "tools/call" => {
             let nome = richiesta.pointer("/params/name").and_then(|v| v.as_str()).unwrap_or_default();
             let mut args = richiesta.pointer("/params/arguments").cloned().unwrap_or_else(|| json!({}));
@@ -83,6 +106,10 @@ fn risposta_mcp(a: &Agente, richiesta: &Value) -> Option<Value> {
             } else {
                 if let Some(o) = args.as_object_mut() {
                     o.insert("comando".to_owned(), json!(nome));
+                    if a.limiti.is_some() && nome == "schermata" {
+                        // Chi parla MCP e' un modello che qui non si riconosce: vale come cloud.
+                        o.insert("fornitore".to_owned(), json!("mcp"));
+                    }
                 }
                 Ok(contenuto(a.esegui(&args)))
             }
@@ -236,6 +263,15 @@ mod tests {
         for x in t.as_array().unwrap() {
             assert_eq!(x["inputSchema"]["type"], "object");
         }
+    }
+
+    #[test]
+    fn nei_limiti_mcp_vuole_la_chiave_e_non_da_schermate() {
+        let t = strumenti_nei_limiti();
+        let uno = |n: &str| t.as_array().unwrap().iter().find(|x| x["name"] == n).cloned();
+        assert!(uno("schermata").is_none() && uno("clic").is_none() && uno("scorri").is_none());
+        assert!(uno("scrivi").unwrap()["inputSchema"]["required"].as_array().unwrap().contains(&json!("chiave")));
+        assert_eq!(uno("termina").unwrap()["inputSchema"]["required"], json!([]));
     }
 
     #[test]

@@ -72,6 +72,7 @@ impl InvokeUiSession for Gestore {
     fn set_peer_info(&self, pi: &PeerInfo) {
         let mut s = self.c.blocca();
         s.connesso = true;
+        s.ultimo_segnale = Some(Instant::now());
         s.attesa_accetta = false;
         s.piattaforma = pi.platform.clone();
         s.nome_computer = pi.hostname.clone();
@@ -97,7 +98,13 @@ impl InvokeUiSession for Gestore {
     fn update_privacy_mode(&self) {}
     fn set_permission(&self, _name: &str, _value: bool) {}
     fn close_success(&self) {}
-    fn update_quality_status(&self, _qs: crate::client::QualityStatus) {}
+    fn update_quality_status(&self, qs: crate::client::QualityStatus) {
+        // Col ritardo dentro e' la prova di rete che manda il computer del cliente (circa una
+        // al secondo). Senza, e' il conteggio locale: gira anche a rete caduta e non vale.
+        if qs.delay.is_some() {
+            self.c.segnale();
+        }
+    }
     fn set_connection_type(&self, _is_secured: bool, _direct: bool, _stream_type: &str) {}
     fn set_fingerprint(&self, _fingerprint: String) {}
     fn job_error(&self, id: i32, err: String, _file_num: i32) {
@@ -131,7 +138,10 @@ impl InvokeUiSession for Gestore {
     fn update_block_input_state(&self, _on: bool) {}
     fn job_progress(&self, id: i32, _file_num: i32, _speed: f64, finished_size: f64) {
         let mut s = self.c.blocca();
-        s.avanzamento.insert(id, finished_size);
+        // Conta solo se sono arrivati altri byte: a rete caduta questo giro puo' ripetersi uguale.
+        if s.avanzamento.insert(id, finished_size).map_or(true, |prima| finished_size > prima) {
+            s.ultimo_segnale = Some(Instant::now());
+        }
     }
     fn adapt_size(&self) {}
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) {
