@@ -38,6 +38,12 @@ pub fn signal_receiver() -> broadcast::Receiver<Vec<i32>> {
     SENDER.lock().unwrap().subscribe()
 }
 
+/// IS Assist (P10-18): chiude questi collegamenti come farebbe il server, senza passare dalla rete.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn chiudi_collegamenti(conns: Vec<i32>) {
+    SENDER.lock().unwrap().send(conns).ok();
+}
+
 #[cfg(not(any(target_os = "ios")))]
 fn start_hbbs_sync() -> broadcast::Sender<Vec<i32>> {
     let (tx, _rx) = broadcast::channel::<Vec<i32>>(16);

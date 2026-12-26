@@ -10,7 +10,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// `hide-tray` nelle impostazioni, oppure forzato da IS Hub (`IS_ASSIST_IN_ISHUB=1`).
+/// Con lo stop locale acceso (`IS_ASSIST_STOP_LOCALE=1`) l'icona non si nasconde mai.
 fn tray_nascosta() -> bool {
+    if crate::is_assist_stop::attivo() {
+        return false;
+    }
     crate::is_assist_ishub::attivo()
         || crate::ui_interface::get_builtin_option(keys::OPTION_HIDE_TRAY) == "Y"
 }
@@ -87,6 +91,12 @@ fn make_tray() -> hbb_common::ResultType<()> {
         tray_menu.append_items(&[&open_i, quit_i]).ok();
     } else {
         tray_menu.append_items(&[&open_i]).ok();
+    }
+    // IS Assist: lo stop locale anche da qui.
+    let ferma_i = crate::is_assist_stop::attivo()
+        .then(|| MenuItem::new("Ferma l'assistenza", true, None));
+    if let Some(ferma_i) = &ferma_i {
+        tray_menu.append_items(&[ferma_i]).ok();
     }
     let tooltip = |count: usize| {
         if count == 0 {
@@ -196,7 +206,9 @@ fn make_tray() -> hbb_common::ResultType<()> {
         }
 
         if let Ok(event) = menu_channel.try_recv() {
-            if let Some(quit_i) = &quit_i {
+            if ferma_i.as_ref().map_or(false, |i| event.id == i.id()) {
+                allow_err!(crate::is_assist_stop::chiedi_stop(&std::env::temp_dir()));
+            } else if let Some(quit_i) = &quit_i {
                 if event.id == quit_i.id() {
                     /* failed in windows, seems no permission to check system process
                     if !crate::check_process("--server", false) {

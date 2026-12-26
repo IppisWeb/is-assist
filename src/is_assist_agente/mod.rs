@@ -15,10 +15,12 @@
 //! leggono lo schema e controllano comandi senza collegarsi a niente.
 
 mod comandi;
+mod condiviso;
 mod elenco_chiuso;
 mod fronte;
 mod sessione;
 
+use crate::is_assist_stop::{self, Interruttore};
 use comandi::*;
 use hbb_common::rendezvous_proto::ConnType;
 use serde_json::{json, Value};
@@ -27,7 +29,7 @@ use std::{
     io::Write,
     path::PathBuf,
     sync::{
-        atomic::{AtomicI32, Ordering},
+        atomic::{AtomicBool, AtomicI32, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -36,6 +38,8 @@ use std::{
 /// Dopo tanto tempo senza comandi il collegamento si chiude da solo.
 pub(crate) const INATTIVITA_MAX: Duration = Duration::from_secs(30 * 60);
 const ATTESA_ACCETTA: Duration = Duration::from_secs(120);
+const INTERROTTO: &str = "Comando interrotto: il collegamento e' stato chiuso.";
+const FERMATO: &str = "Fermato da chi sta al computer (stop locale). Nessun comando parte piu': non riprovare, per ripartire una persona deve riavviare is-assist-agente.";
 
 pub(crate) struct Risposta {
     pub testo: String,
@@ -54,6 +58,10 @@ pub(crate) struct Agente {
     file: Mutex<Option<Arc<Collegamento>>>,
     ultimo_uso: Mutex<Instant>,
     lavoro: AtomicI32,
+    /// Conta le interruzioni: un comando cominciato prima di una di queste non va avanti.
+    stop: Interruttore,
+    /// Dopo lo stop locale resta fermo finche' una persona non riavvia il programma.
+    fermato: AtomicBool,
     /// Un comando alla volta: lo schermo del cliente e' uno solo.
     uno_alla_volta: Mutex<()>,
     /// La modalita' a elenco chiuso e a secco (P10-17): `None` = spenta (di serie).
@@ -91,6 +99,8 @@ impl Agente {
             file: Mutex::new(None),
             ultimo_uso: Mutex::new(Instant::now()),
             lavoro: AtomicI32::new(1000),
+            stop: Interruttore::nuovo(),
+            fermato: AtomicBool::new(false),
             uno_alla_volta: Mutex::new(()),
             elenco_chiuso,
         }
@@ -132,13 +142,61 @@ impl Agente {
         }
     }
 
+    /// Chiude subito, anche con un comando in corso: non aspetta il turno (`uno_alla_volta`).
     pub fn termina(&self) {
+        // Prima il segno, poi la chiusura: un collegamento che si sta aprendo proprio adesso
+        // o viene chiuso qui, o vede il segno cambiato e si chiude da solo (`apri`).
+        self.stop.ferma();
         self.chiudi_tutto();
+    }
+
+    /// Lo stop locale: chiude tutto, dimentica le credenziali e non accetta altri comandi.
+    pub fn ferma(&self) {
+        self.fermato.store(true, Ordering::SeqCst);
+        self.termina();
+        self.registra("stop locale");
+    }
+
+    /// Perche' un comando cominciato al segno `segno` non puo' andare avanti.
+    fn interrotto(&self, segno: u64) -> Option<String> {
+        if self.fermato.load(Ordering::SeqCst) {
+            Some(FERMATO.to_owned())
+        } else if self.stop.fermato_da(segno) {
+            Some(INTERROTTO.to_owned())
+        } else {
+            None
+        }
+    }
+
+    /// Apre un collegamento e lo mette al suo posto; se intanto e' arrivato uno stop lo richiude.
+    fn apri(&self, posto: &Mutex<Option<Arc<Collegamento>>>, id: &str, tipo: ConnType, segno: u64) -> Result<Arc<Collegamento>, String> {
+        let c = Arc::new(Collegamento::apri(id, tipo));
+        *posto.lock().unwrap() = Some(c.clone());
+        let esito = match self.interrotto(segno) {
+            Some(e) => Err(e),
+            None => c.attendi_accetta(ATTESA_ACCETTA),
+        };
+        if let Err(e) = esito {
+            posto.lock().unwrap().take();
+            c.chiudi();
+            return Err(e);
+        }
+        Ok(c)
     }
 
     /// Un comando (JSON `{"comando": "...", ...}`).
     pub fn esegui(&self, v: &Value) -> Result<Risposta, String> {
+        let segno = self.stop.segno();
+        if self.elenco_chiuso.is_none() && testo_di(v, "comando") == Some("termina") {
+            self.registra("termina");
+            self.termina();
+            return Ok(Risposta::testo("Collegamento chiuso."));
+        }
         let _una = self.uno_alla_volta.lock().unwrap_or_else(|e| e.into_inner());
+        // Uno stop arrivato mentre il comando era in coda vale anche per lui.
+        if let Some(e) = self.interrotto(segno) {
+            return Err(e);
+        }
         *self.ultimo_uso.lock().unwrap() = Instant::now();
         let comando = testo_di(v, "comando").unwrap_or_default().to_owned();
         let sintesi = match comando.as_str() {
@@ -152,7 +210,12 @@ impl Agente {
         // (anche se li ordina il server) ne' quelli in elenco, che restano a secco.
         let r = match &self.elenco_chiuso {
             Some(elenco) => elenco.a_secco(v).map(Risposta::testo),
-            None => self.esegui_comando(&comando, v),
+            None => self.esegui_comando(&comando, v, segno),
+        };
+        // Fermato a meta': quello che il comando ha in mano (anche una schermata) non esce.
+        let r = match self.interrotto(segno) {
+            Some(e) => Err(e),
+            None => r,
         };
         if let Err(e) = &r {
             self.registra(&format!("errore: {e}"));
@@ -160,19 +223,12 @@ impl Agente {
         r
     }
 
-    fn esegui_comando(&self, comando: &str, v: &Value) -> Result<Risposta, String> {
+    fn esegui_comando(&self, comando: &str, v: &Value, segno: u64) -> Result<Risposta, String> {
         match comando {
             "connetti" => {
                 let id = leggi_id(testo_di(v, "id").unwrap_or_default())?;
                 self.chiudi_tutto();
-                let c = Arc::new(Collegamento::apri(&id, ConnType::DEFAULT_CONN));
-                *self.desk.lock().unwrap() = Some(c.clone());
-                let esito = c.attendi_accetta(ATTESA_ACCETTA);
-                if let Err(e) = esito {
-                    self.desk.lock().unwrap().take();
-                    c.chiudi();
-                    return Err(e);
-                }
+                let c = self.apri(&self.desk, &id, ConnType::DEFAULT_CONN, segno)?;
                 let s = c.c.blocca();
                 Ok(Risposta::testo(format!(
                     "Collegato a {} ({}). Schermi: {}. Il cliente ha premuto «Accetta»; per chiudere usa «termina».",
@@ -255,7 +311,7 @@ impl Agente {
             }
             "elenca_file" => {
                 let cartella = percorso_remoto(testo_di(v, "cartella").unwrap_or_default())?;
-                let f = self.collegamento_file()?;
+                let f = self.collegamento_file(segno)?;
                 let voci = f.elenca(&cartella)?;
                 let mut righe: Vec<String> = voci
                     .iter()
@@ -269,7 +325,7 @@ impl Agente {
             }
             "scarica_file" => {
                 let remoto = percorso_remoto(testo_di(v, "percorso").unwrap_or_default())?;
-                let f = self.collegamento_file()?;
+                let f = self.collegamento_file(segno)?;
                 let cartella = self.dati.join("scaricati").join(&f.id);
                 std::fs::create_dir_all(&cartella).map_err(|e| format!("Non riesco a preparare la cartella locale: {e}"))?;
                 let ora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -280,17 +336,13 @@ impl Agente {
                 self.registra(&format!("scaricato {remoto} -> {}", locale.display()));
                 Ok(Risposta::testo(format!("Scaricato ({byte} byte) in {}", locale.display())))
             }
-            "termina" => {
-                self.chiudi_tutto();
-                Ok(Risposta::testo("Collegamento chiuso."))
-            }
             "" => Err("Manca il comando.".to_owned()),
             altro => Err(format!("Comando «{altro}» non previsto.")),
         }
     }
 
     /// Il collegamento per i file e' un secondo collegamento (come in IS Assist: un'altra richiesta di «Accetta»).
-    fn collegamento_file(&self) -> Result<Arc<Collegamento>, String> {
+    fn collegamento_file(&self, segno: u64) -> Result<Arc<Collegamento>, String> {
         let id = self.collegamento()?.id.clone();
         {
             let g = self.file.lock().unwrap();
@@ -303,14 +355,8 @@ impl Agente {
         if let Some(vecchio) = self.file.lock().unwrap().take() {
             vecchio.chiudi();
         }
-        let f = Arc::new(Collegamento::apri(&id, ConnType::FILE_TRANSFER));
-        *self.file.lock().unwrap() = Some(f.clone());
-        if let Err(e) = f.attendi_accetta(ATTESA_ACCETTA) {
-            self.file.lock().unwrap().take();
-            f.chiudi();
-            return Err(format!("{e} (i file passano da un secondo collegamento: il cliente deve premere «Accetta» anche per quello)"));
-        }
-        Ok(f)
+        self.apri(&self.file, &id, ConnType::FILE_TRANSFER, segno)
+            .map_err(|e| format!("{e} (i file passano da un secondo collegamento: il cliente deve premere «Accetta» anche per quello)"))
     }
 }
 
@@ -331,6 +377,18 @@ pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Solo lettura dello schema e verifica a secco: prima di tutto, senza rete ne' configurazione.
     match args.first().map(String::as_str) {
+        Some("ferma") => {
+            return match is_assist_stop::chiedi_stop(&cartella_dati()) {
+                Ok(()) => {
+                    println!("Stop inviato a tutti gli is-assist-agente aperti su questo computer.");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("Stop non inviato: {e}");
+                    1
+                }
+            };
+        }
         Some("elenco") => {
             println!("{:#}", elenco_chiuso::schema());
             return 0;
@@ -346,7 +404,7 @@ pub fn main() -> i32 {
         Some("demone") => fronte::demone(Agente::nuovo(), args.get(1).and_then(|p| p.parse().ok())),
         _ => {
             eprintln!(
-                "IS Assist per Claude\n\n  is-assist-agente mcp              server MCP (stdio) per Claude Code\n  is-assist-agente demone [porta]   comandi su 127.0.0.1 con segreto locale (prove a mano)\n  is-assist-agente elenco           l'elenco chiuso dei comandi (schema di IS Hub, sola lettura)\n  is-assist-agente verifica [radice...]  un comando JSON per riga da stdin: verdetto a secco, nessun collegamento\n\n  IS_ASSIST_ELENCO_CHIUSO=1         ogni comando passa dall'elenco chiuso e resta a secco (non si esegue)\n"
+                "IS Assist per Claude\n\n  is-assist-agente mcp              server MCP (stdio) per Claude Code\n  is-assist-agente demone [porta]   comandi su 127.0.0.1 con segreto locale (prove a mano)\n  is-assist-agente ferma            stop locale: chiude tutto e blocca gli agenti aperti (anche Ctrl+Alt+Maiusc+S)\n  is-assist-agente elenco           l'elenco chiuso dei comandi (schema di IS Hub, sola lettura)\n  is-assist-agente verifica [radice...]  un comando JSON per riga da stdin: verdetto a secco, nessun collegamento\n\n  IS_ASSIST_ELENCO_CHIUSO=1         ogni comando passa dall'elenco chiuso e resta a secco (non si esegue)\n"
             );
             2
         }
@@ -389,6 +447,59 @@ mod tests {
         let registro = std::fs::read_to_string(dati.join("agente.log")).unwrap();
         assert!(registro.contains("a secco: fuori elenco") && registro.contains("a secco: connetti"), "{registro}");
         assert!(!registro.contains("valore-riservato") && !registro.contains("123456789"), "{registro}");
+        let _ = std::fs::remove_dir_all(&dati);
+    }
+
+    /// Un agente con un collegamento gia' accettato e senza rete.
+    fn collegato(nome: &str) -> (Agente, PathBuf) {
+        let dati = std::env::temp_dir().join(format!("is-assist-{nome}-{}", std::process::id()));
+        std::fs::create_dir_all(&dati).unwrap();
+        let a = Agente::con(dati.clone(), None);
+        *a.desk.lock().unwrap() = Some(Arc::new(Collegamento::di_prova("123456789")));
+        *a.file.lock().unwrap() = Some(Arc::new(Collegamento::di_prova("123456789")));
+        (a, dati)
+    }
+
+    #[test]
+    fn stop_locale_interrompe_le_azioni_in_corso() {
+        // Da soli questi comandi aspetterebbero il computer del cliente per 10 s, 30 s e 20 minuti.
+        for v in [
+            json!({ "comando": "schermata" }),
+            json!({ "comando": "elenca_file", "cartella": "/prova" }),
+            json!({ "comando": "scarica_file", "percorso": "/prova/a.txt" }),
+        ] {
+            let (a, dati) = collegato("stop");
+            let desk = a.desk.lock().unwrap().clone().unwrap();
+            let inizio = Instant::now();
+            std::thread::scope(|s| {
+                let in_corso = s.spawn(|| a.esegui(&v).err());
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(!in_corso.is_finished(), "{v}");
+                // Un secondo comando in coda dietro al primo: non deve partire nemmeno lui.
+                let in_coda = s.spawn(|| a.esegui(&json!({ "comando": "clic", "x": 1, "y": 1 })).err());
+                std::thread::sleep(Duration::from_millis(100));
+                a.ferma();
+                assert_eq!(in_corso.join().unwrap().as_deref(), Some(FERMATO), "{v}");
+                assert_eq!(in_coda.join().unwrap().as_deref(), Some(FERMATO), "{v}");
+            });
+            assert!(inizio.elapsed() < Duration::from_secs(5), "{v}");
+            assert!(!desk.vivo() && a.desk.lock().unwrap().is_none() && a.file.lock().unwrap().is_none());
+            // Dopo lo stop non si ricollega da solo.
+            assert_eq!(a.esegui(&json!({ "comando": "connetti", "id": "123456789" })).err().as_deref(), Some(FERMATO));
+            let _ = std::fs::remove_dir_all(&dati);
+        }
+    }
+
+    #[test]
+    fn termina_interrompe_senza_bloccare_l_agente() {
+        let (a, dati) = collegato("termina");
+        std::thread::scope(|s| {
+            let in_corso = s.spawn(|| a.esegui(&json!({ "comando": "schermata" })).err());
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(a.esegui(&json!({ "comando": "termina" })).is_ok());
+            assert_eq!(in_corso.join().unwrap().as_deref(), Some(INTERROTTO));
+        });
+        assert_eq!(a.esegui(&json!({ "comando": "stato" })).unwrap().testo, "Nessun collegamento.");
         let _ = std::fs::remove_dir_all(&dati);
     }
 

@@ -7,6 +7,7 @@
 //! computer non manda niente.
 
 use super::comandi::*;
+pub(crate) use super::condiviso::*;
 use crate::client::{Data, FileManager};
 use crate::ui_session_interface::{io_loop, InvokeUiSession, Session};
 use base::message_proto::*;
@@ -15,81 +16,10 @@ use std::{
     collections::HashMap,
     sync::{
         atomic::AtomicUsize,
-        Arc, Condvar, Mutex, MutexGuard, RwLock,
+        Arc, Mutex, RwLock,
     },
     time::{Duration, Instant},
 };
-
-/// Un fotogramma gia' in RGBA, byte per pixel R,G,B,A.
-#[derive(Clone)]
-pub(crate) struct Fotogramma {
-    pub w: usize,
-    pub h: usize,
-    pub rgba: Vec<u8>,
-    pub numero: u64,
-}
-
-#[derive(Default)]
-pub(crate) struct Stato {
-    /// Il cliente ha accettato e il computer ha mandato le sue informazioni.
-    pub connesso: bool,
-    pub chiuso: bool,
-    pub attesa_accetta: bool,
-    pub errore: Option<String>,
-    pub ultimo_messaggio: String,
-    pub piattaforma: String,
-    pub nome_computer: String,
-    pub schermi: Vec<(i32, i32, i32, i32, String)>,
-    pub corrente: usize,
-    /// Origine e misura dello schermo in uso, come le dice il computer del cliente.
-    pub origine: (i32, i32),
-    pub misura: (i32, i32),
-    pub vuole_fotogramma: bool,
-    pub fotogrammi: HashMap<usize, Fotogramma>,
-    pub contatore: u64,
-    /// Elenco di una cartella remota: (percorso, voci) dell'ultima risposta.
-    pub cartella: Option<(String, Vec<(String, bool, u64)>)>,
-    pub lavori_finiti: Vec<i32>,
-    pub lavori_errore: HashMap<i32, String>,
-    pub avanzamento: HashMap<i32, f64>,
-}
-
-pub(crate) struct Condiviso {
-    pub m: Mutex<Stato>,
-    pub cv: Condvar,
-}
-
-impl Default for Condiviso {
-    fn default() -> Self {
-        Condiviso {
-            m: Mutex::new(Stato::default()),
-            cv: Condvar::new(),
-        }
-    }
-}
-
-impl Condiviso {
-    pub fn blocca(&self) -> MutexGuard<'_, Stato> {
-        self.m.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Aspetta che `pronto` diventi vero (o il tempo scada). Ritorna il valore di `pronto` alla fine.
-    pub fn attendi(&self, durata: Duration, mut pronto: impl FnMut(&Stato) -> bool) -> bool {
-        let fine = Instant::now() + durata;
-        let mut g = self.blocca();
-        loop {
-            if pronto(&g) {
-                return true;
-            }
-            let ora = Instant::now();
-            if ora >= fine {
-                return false;
-            }
-            let (ng, _) = self.cv.wait_timeout(g, fine - ora).unwrap_or_else(|e| e.into_inner());
-            g = ng;
-        }
-    }
-}
 
 /// Il gestore: nessuna finestra, solo lo stato condiviso.
 #[derive(Clone, Default)]
@@ -303,11 +233,12 @@ impl Collegamento {
             let s = sessione;
             let condiviso = c.clone();
             std::thread::spawn(move || {
-                let round = s.connection_round_state.lock().unwrap().new_round();
-                io_loop(s, round);
-                let mut st = condiviso.blocca();
-                st.chiuso = true;
-                condiviso.cv.notify_all();
+                // Fermato prima ancora di cominciare: non si collega.
+                if !condiviso.blocca().chiuso {
+                    let round = s.connection_round_state.lock().unwrap().new_round();
+                    io_loop(s, round);
+                }
+                condiviso.finito();
             });
         }
         Collegamento {
@@ -367,6 +298,9 @@ impl Collegamento {
         let arrivato = self.c.attendi(Duration::from_secs(10), |s| s.fotogrammi.get(&voluto).map(|f| f.numero > prima).unwrap_or(false));
         let mut s = self.c.blocca();
         s.vuole_fotogramma = false;
+        if s.chiuso {
+            return Err("Collegamento chiuso.".to_owned());
+        }
         match s.fotogrammi.get(&voluto) {
             Some(f) if arrivato || !f.rgba.is_empty() => Ok((voluto, f.clone())),
             _ => Err("Nessuna immagine dallo schermo del cliente (schermo spento o bloccato?). Riprova.".to_owned()),
@@ -374,6 +308,10 @@ impl Collegamento {
     }
 
     fn manda_mouse(&self, mask: i32, x: i32, y: i32) {
+        // Uno stop a meta' di un clic: il resto non parte.
+        if self.c.blocca().chiuso {
+            return;
+        }
         crate::client::send_mouse(mask, x, y, false, false, false, false, &*self.sess);
     }
 
@@ -421,8 +359,33 @@ impl Collegamento {
         self.sess.input_key(&c.tasto, false, true, c.alt, c.ctrl, c.shift, c.comando);
     }
 
+    /// Chiude, sveglia chi aspetta e dimentica le credenziali del collegamento.
     pub fn chiudi(&self) {
+        self.c.chiudi();
+        self.sess.lc.write().unwrap().dimentica_credenziali();
         self.sess.close();
+        // Se la sessione stava ancora partendo il messaggio di chiusura puo' andare perso:
+        // si ripete finche' non e' finita davvero.
+        let (sess, c) = (self.sess.clone(), self.c.clone());
+        std::thread::spawn(move || {
+            for _ in 0..100 {
+                if c.attendi_finito(Duration::from_millis(200)) {
+                    return;
+                }
+                sess.close();
+            }
+            log::error!("IS Assist agente: il collegamento non si e' chiuso in tempo");
+        });
+    }
+
+    /// Un collegamento gia' accettato e senza rete, per le prove.
+    #[cfg(test)]
+    pub fn di_prova(id: &str) -> Collegamento {
+        let gestore = Gestore::default();
+        let c = gestore.c.clone();
+        c.blocca().connesso = true;
+        let sess = Arc::new(Session { ui_handler: gestore, ..Default::default() });
+        Collegamento { id: id.to_owned(), sess, c, scala: Mutex::new(HashMap::new()), inizio: Instant::now() }
     }
 
     // ---- file (collegamento di tipo trasferimento file) ----

@@ -2896,6 +2896,16 @@ impl Deref for LoginConfigHandler {
 }
 
 impl LoginConfigHandler {
+    /// IS Assist (P10-18): dopo uno stop le credenziali del collegamento non restano in memoria.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn dimentica_credenziali(&mut self) {
+        self.password.fill(0);
+        self.password.clear();
+        self.password_source = Default::default();
+        self.hash = Default::default();
+        self.switch_uuid = None;
+    }
+
     pub(crate) fn set_hash(&mut self, hash: Hash) {
         self.hash = hash;
     }
