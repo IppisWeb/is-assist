@@ -14,10 +14,11 @@
 //! (`flutter/lib/desktop/pages/is_assist_home.dart`) mostra «Il tecnico sta
 //! facendo: ...».
 
+use crate::is_assist_stop::{self, AvvisoControllo, STOP};
 use serde_json::{json, Value};
 use std::{
     path::PathBuf,
-    process::{Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -44,8 +45,6 @@ pub const VOCI_PULIZIA: [(&str, &str); 8] = [
     ("cestino", "Cestino"),
 ];
 
-/// Il file letto dalla finestra di IS Assist (stessa cartella temporanea per lo stesso utente).
-pub const FILE_AVVISO: &str = "is-assist-azione.json";
 /// Il risultato piu' grande che si manda (IS Hub accetta 200 000).
 const RISULTATO_MAX: usize = 190_000;
 const MAX_PAROLE: usize = 10;
@@ -191,34 +190,14 @@ pub fn leggi_azione(v: &Value) -> Result<Azione, String> {
     })
 }
 
-fn file_avviso() -> PathBuf {
-    std::env::temp_dir().join(FILE_AVVISO)
-}
-
-/// Toglie l'avviso a fine controllo, anche se qualcosa va storto.
-struct Avviso;
-
-impl Avviso {
-    fn mostra(a: &Azione) -> Avviso {
-        let dal = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let mut etichetta = a.tipo.etichetta().to_owned();
-        if a.tipo == Tipo::Pulizia {
-            let nomi: Vec<&str> = VOCI_PULIZIA.iter().filter(|(id, _)| a.voci.iter().any(|v| v == id)).map(|(_, n)| *n).collect();
-            etichetta = format!("{}: {}", etichetta, nomi.join(", "));
-        }
-        let corpo = json!({ "azione": etichetta, "dal": dal }).to_string();
-        let _ = std::fs::write(file_avviso(), corpo);
-        Avviso
+/// Quello che legge il cliente mentre il controllo gira (per la pulizia anche le voci scelte).
+fn avviso(a: &Azione) -> AvvisoControllo {
+    let mut etichetta = a.tipo.etichetta().to_owned();
+    if a.tipo == Tipo::Pulizia {
+        let nomi: Vec<&str> = VOCI_PULIZIA.iter().filter(|(id, _)| a.voci.iter().any(|v| v == id)).map(|(_, n)| *n).collect();
+        etichetta = format!("{}: {}", etichetta, nomi.join(", "));
     }
-}
-
-impl Drop for Avviso {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(file_avviso());
-    }
+    AvvisoControllo::mostra(etichetta, a.tipo != Tipo::Pulizia)
 }
 
 /// Chiamata dal battito. Un solo controllo alla volta; il resto parte in un thread.
@@ -230,11 +209,17 @@ pub fn avvia(v: Value) {
             return;
         }
     };
+    // Il segno si prende prima di guardare se si puo' partire: uno stop in mezzo ferma lo stesso.
+    let segno = STOP.segno();
+    if !is_assist_stop::controlli_ammessi() {
+        hbb_common::log::warn!("IS Assist azione scartata: nessun collegamento aperto");
+        return;
+    }
     if IN_CORSO.swap(true, Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(move || {
-        let esito = esegui(&azione);
+        let esito = esegui(&azione, segno);
         invia_risultato(&azione, esito);
         IN_CORSO.store(false, Ordering::SeqCst);
     });
@@ -246,25 +231,52 @@ fn servizio_di_sistema() -> bool {
     std::env::var("USERNAME").map(|u| u.ends_with('$')).unwrap_or(false)
 }
 
-fn esegui(a: &Azione) -> Result<Value, String> {
+fn esegui(a: &Azione, segno: u64) -> Result<Value, String> {
     #[cfg(windows)]
     if servizio_di_sistema() {
         return Err("IS Assist e' avviato come servizio: il controllo si fa solo dal programma aperto dall'utente.".to_owned());
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = a;
+        let _ = (a, segno, avviso, esegui_script);
         return Err("Controllo non disponibile su questo sistema.".to_owned());
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _avviso = Avviso::mostra(a);
-        esegui_script(a)
+        let _avviso = avviso(a);
+        esegui_script(a, segno)
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-fn esegui_script(a: &Azione) -> Result<Value, String> {
+/// Aspetta la fine del controllo; allo scadere del tempo o allo stop lo interrompe.
+fn aspetta(figlio: &mut Child, timeout: Duration, fermato: impl Fn() -> bool) -> Result<ExitStatus, String> {
+    let inizio = Instant::now();
+    loop {
+        match figlio.try_wait() {
+            Ok(Some(stato)) => return Ok(stato),
+            Ok(None) => {
+                let motivo = if fermato() {
+                    "controllo fermato da chi sta al computer"
+                } else if inizio.elapsed() > timeout {
+                    "il controllo ha impiegato troppo ed e' stato fermato"
+                } else {
+                    std::thread::sleep(is_assist_stop::PASSO);
+                    continue;
+                };
+                #[cfg(unix)]
+                {
+                    let _ = Command::new("pkill").args(["-P", &figlio.id().to_string()]).status();
+                }
+                let _ = figlio.kill();
+                let _ = figlio.wait();
+                return Err(motivo.to_owned());
+            }
+            Err(e) => return Err(format!("controllo interrotto: {e}")),
+        }
+    }
+}
+
+fn esegui_script(a: &Azione, segno: u64) -> Result<Value, String> {
     let dir = std::env::temp_dir();
     let estensione = if cfg!(windows) { "ps1" } else { "sh" };
     let script = dir.join(format!("is-assist-{}.{estensione}", a.id));
@@ -315,25 +327,7 @@ fn esegui_script(a: &Azione) -> Result<Value, String> {
             return Err(format!("non riesco ad avviare il controllo: {e}"));
         }
     };
-    let inizio = Instant::now();
-    let finito = loop {
-        match figlio.try_wait() {
-            Ok(Some(stato)) => break Ok(stato),
-            Ok(None) => {
-                if inizio.elapsed() > a.tipo.timeout() {
-                    #[cfg(unix)]
-                    {
-                        let _ = Command::new("pkill").args(["-P", &figlio.id().to_string()]).status();
-                    }
-                    let _ = figlio.kill();
-                    let _ = figlio.wait();
-                    break Err("il controllo ha impiegato troppo ed e' stato fermato".to_owned());
-                }
-                std::thread::sleep(Duration::from_millis(500));
-            }
-            Err(e) => break Err(format!("controllo interrotto: {e}")),
-        }
-    };
+    let finito = aspetta(&mut figlio, a.tipo.timeout(), || STOP.fermato_da(segno));
     let letto = std::fs::read(&uscita);
     pulizia(&script, &uscita);
     let stato = finito?;
@@ -423,6 +417,26 @@ mod tests {
         assert!(leggi_azione(&json!({"id": ID, "tipo": "cerca_file", "parametri": {"parole": []}})).is_err());
         let lunga = "x".repeat(200);
         assert_eq!(pulisci_parole(&[lunga])[0].chars().count(), PAROLA_MAX);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lo_stop_interrompe_il_controllo_in_corso() {
+        let stop = is_assist_stop::Interruttore::nuovo();
+        let segno = stop.segno();
+        let mut figlio = Command::new("/bin/sh").args(["-c", "sleep 30; true"]).spawn().unwrap();
+        let inizio = Instant::now();
+        let esito = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                stop.ferma();
+            });
+            aspetta(&mut figlio, Duration::from_secs(20), || stop.fermato_da(segno))
+        });
+        assert_eq!(esito.unwrap_err(), "controllo fermato da chi sta al computer");
+        assert!(inizio.elapsed() < Duration::from_secs(5));
+        // Il processo non c'e' piu'.
+        assert!(figlio.try_wait().unwrap().is_some());
     }
 
     #[test]

@@ -23,10 +23,12 @@ pub use self::rendezvous_mediator::*;
 pub mod common;
 pub mod is_assist;
 pub mod is_assist_azioni;
+pub mod is_assist_stop;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod is_assist_ishub;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod is_assist_agente;
+pub mod is_assist_percorsi;
 #[cfg(not(any(target_os = "ios")))]
 pub mod ipc;
 #[cfg(not(any(

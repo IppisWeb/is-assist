@@ -2196,7 +2196,10 @@ impl Connection {
         self.update_scoped_login_options().await;
         if let Some((dir, show_hidden)) = self.file_transfer.clone() {
             self.keyboard = false;
-            let is_existing_dir = !dir.is_empty() && std::path::Path::new(&dir).is_dir();
+            // IS Assist (P10-19): con le radici la cartella iniziale non si tocca nemmeno (puo' essere UNC).
+            let is_existing_dir = !crate::is_assist_percorsi::attivo()
+                && !dir.is_empty()
+                && std::path::Path::new(&dir).is_dir();
             #[cfg(target_os = "android")]
             let is_existing_dir = is_existing_dir || fs::android::is_path(std::path::Path::new(&dir));
             #[cfg(target_os = "android")]
@@ -2879,7 +2882,7 @@ impl Connection {
             #[cfg(all(windows, feature = "flutter"))]
             std::thread::spawn(move || {
                 if crate::is_server()
-                    && !crate::is_assist_ishub::attivo()
+                    && (!crate::is_assist_ishub::attivo() || crate::is_assist_stop::attivo())
                     && !crate::check_process("--tray", false)
                 {
                     crate::platform::run_as_user(vec!["--tray"]).ok();
@@ -3638,9 +3641,31 @@ impl Connection {
                                 }
                             }
                         }
+                        let fa = match self.solo_nelle_radici(fa) {
+                            Ok(fa) => fa,
+                            Err(job_id) => {
+                                self.send(fs::new_error(job_id, "Permission denied", -1))
+                                    .await;
+                                return true;
+                            }
+                        };
                         match fa.union {
                             Some(file_action::Union::ReadEmptyDirs(rd)) => {
                                 self.read_empty_dirs(&rd.path, rd.include_hidden);
+                            }
+                            Some(file_action::Union::ReadDir(rd))
+                                if crate::is_assist_percorsi::attivo() =>
+                            {
+                                // Letto qui, subito dopo il controllo: dentro IS Hub non c'e'
+                                // il connection manager che risponde.
+                                let msg = match fs::read_dir(
+                                    std::path::Path::new(&rd.path),
+                                    rd.include_hidden,
+                                ) {
+                                    Ok(dir) => fs::new_dir(0, dir.path, dir.entries),
+                                    Err(_) => fs::new_error(0, "Permission denied", -1),
+                                };
+                                self.send(msg).await;
                             }
                             Some(file_action::Union::ReadDir(rd)) => {
                                 self.read_dir(&rd.path, rd.include_hidden);
@@ -3697,7 +3722,9 @@ impl Connection {
                                         let od = can_enable_overwrite_detection(
                                             get_version_number(&self.lr.version),
                                         );
-                                        if crate::common::need_fs_cm_send_files() {
+                                        if crate::common::need_fs_cm_send_files()
+                                            && !crate::is_assist_percorsi::attivo()
+                                        {
                                             // Delegate file reading to CM on Windows
                                             self.cm_read_job_ids.insert(id);
                                             self.send_fs(ipc::FS::ReadFile {
@@ -5580,7 +5607,59 @@ impl Connection {
         });
     }
 
+    /// IS Assist (P10-19): con `IS_ASSIST_RADICI=1` si elenca una cartella o si scarica un file,
+    /// solo dentro le radici del consenso e col percorso reale al posto di quello chiesto.
+    /// `Err` = rifiutato, con il numero del lavoro. Spenta: passa tutto com'e'.
+    fn solo_nelle_radici(&self, mut fa: FileAction) -> Result<FileAction, i32> {
+        use crate::is_assist_percorsi::{self as percorsi, Motivo, Uso};
+        if !percorsi::attivo() {
+            return Ok(fa);
+        }
+        let id = self.inner.id();
+        let (lavoro, esito) = match fa.union.as_mut() {
+            Some(file_action::Union::ReadDir(rd)) => (
+                0,
+                percorsi::controlla(id, &rd.path, Uso::Elenca).map(|p| rd.path = p),
+            ),
+            Some(file_action::Union::Send(s)) => (
+                s.id,
+                match JobType::from_proto(s.file_type) {
+                    JobType::Generic => {
+                        percorsi::controlla(id, &s.path, Uso::Scarica).map(|p| s.path = p)
+                    }
+                    // Dalla memoria, non dal disco.
+                    JobType::Printer => Ok(()),
+                },
+            ),
+            // Riguardano solo un lavoro gia' controllato.
+            Some(file_action::Union::Cancel(_)) | Some(file_action::Union::SendConfirm(_)) => {
+                (0, Ok(()))
+            }
+            altro => (
+                match altro {
+                    Some(file_action::Union::AllFiles(f)) => f.id,
+                    Some(file_action::Union::Receive(r)) => r.id,
+                    Some(file_action::Union::RemoveDir(d)) => d.id,
+                    Some(file_action::Union::RemoveFile(f)) => f.id,
+                    Some(file_action::Union::Create(c)) => c.id,
+                    Some(file_action::Union::Rename(r)) => r.id,
+                    _ => 0,
+                },
+                Err(Motivo::AzioneNonAmmessa),
+            ),
+        };
+        esito.map(|_| fa).map_err(|motivo| {
+            // Senza il percorso: quello rifiutato puo' contenere di tutto.
+            log::warn!("IS Assist: azione sui file rifiutata ({motivo:?})");
+            lavoro
+        })
+    }
+
     fn read_dir(&mut self, dir: &str, include_hidden: bool) {
+        // L'elenco iniziale del collegamento: con le radici si chiede sempre una cartella precisa.
+        if crate::is_assist_percorsi::attivo() {
+            return;
+        }
         let dir = dir.to_string();
         self.send_fs(ipc::FS::ReadDir {
             dir,
@@ -6955,6 +7034,7 @@ mod raii {
                 printer,
             });
             Self::check_wake_lock();
+            Self::indicatore_e_stop();
             use std::sync::Once;
             static _ONCE: Once = Once::new();
             _ONCE.call_once(|| {
@@ -6967,6 +7047,30 @@ mod raii {
                     .on_connection_open(conn_id);
             }
             Self(conn_id, conn_type)
+        }
+
+        /// IS Assist (P10-18): l'indicatore segue i collegamenti aperti, lo stop locale li chiude tutti.
+        fn indicatore_e_stop() {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            crate::is_assist_stop::collegamenti_cambiati(
+                || AUTHED_CONNS.lock().unwrap().len(),
+                Self::chiudi_tutti,
+            );
+        }
+
+        /// Prima si dimenticano le sessioni in memoria (con quelle si rientra entro 30 secondi
+        /// senza «Accetta»), poi si chiudono i collegamenti.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        fn chiudi_tutti() {
+            SESSIONS.lock().unwrap().clear();
+            #[cfg(feature = "flutter")]
+            {
+                SWITCH_SIDES_UUID.lock().unwrap().clear();
+                PENDING_SWITCH_SIDES_UUID.lock().unwrap().clear();
+            }
+            password::update_temporary_password();
+            let aperti = AUTHED_CONNS.lock().unwrap().iter().map(|c| c.conn_id).collect();
+            crate::hbbs_http::sync::chiudi_collegamenti(aperti);
         }
 
         fn check_wake_lock() {
@@ -7113,6 +7217,7 @@ mod raii {
                 }
             }
             Self::check_wake_lock();
+            Self::indicatore_e_stop();
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
                 use crate::whiteboard;
