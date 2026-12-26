@@ -9,6 +9,8 @@
 //! `{"tecnico": "...", "id": "..."}`; risposta `{"decisione": "accetta" | "rifiuta", ...}`.
 //! Si collega solo con «accetta»: ogni altra cosa (errore, timeout, risposta strana, variabili
 //! mancanti, indirizzo non locale) vale rifiuto.
+//! Con «accetta» puo' arrivare `"radici": ["<cartella>", ...]`, le cartelle autorizzate per i file
+//! di quel collegamento: contano solo con `IS_ASSIST_RADICI=1` (`is_assist_percorsi`).
 
 use crate::ipc::Data;
 use hbb_common::{
@@ -44,17 +46,18 @@ fn accetta(corpo: &str) -> bool {
         .unwrap_or(false)
 }
 
-async fn chiedi(tecnico: String, id: String) -> bool {
+/// `Some(radici)` = accettato, con le cartelle autorizzate; `None` = rifiutato.
+async fn chiedi(tecnico: String, id: String) -> Option<Vec<String>> {
     let (Ok(url), Ok(token)) = (
         std::env::var("IS_ASSIST_ISHUB_URL"),
         std::env::var("IS_ASSIST_ISHUB_TOKEN"),
     ) else {
         log::warn!("IS Hub: indirizzo o segreto mancanti, rifiuto");
-        return false;
+        return None;
     };
     if !url_locale(&url) || token.is_empty() {
         log::warn!("IS Hub: indirizzo non locale, rifiuto");
-        return false;
+        return None;
     }
     let client = match reqwest::Client::builder()
         .no_proxy()
@@ -62,7 +65,7 @@ async fn chiedi(tecnico: String, id: String) -> bool {
         .build()
     {
         Ok(c) => c,
-        Err(_) => return false,
+        Err(_) => return None,
     };
     let corpo = serde_json::json!({ "tecnico": tronca(&tecnico), "id": tronca(&id) });
     let risposta = client
@@ -72,8 +75,13 @@ async fn chiedi(tecnico: String, id: String) -> bool {
         .send()
         .await;
     match risposta {
-        Ok(r) if r.status().is_success() => r.text().await.map_or(false, |t| accetta(&t)),
-        _ => false,
+        Ok(r) if r.status().is_success() => r
+            .text()
+            .await
+            .ok()
+            .filter(|t| accetta(t))
+            .map(|t| crate::is_assist_percorsi::dal_consenso(&t)),
+        _ => None,
     }
 }
 
@@ -84,8 +92,10 @@ pub async fn ponte(
     tx_from_cm: mpsc::UnboundedSender<Data>,
 ) -> ResultType<()> {
     let mut richiesta: Option<tokio::task::JoinHandle<()>> = None;
+    let mut collegamento: Option<i32> = None;
     while let Some(data) = rx_to_cm.recv().await {
         if let Data::Login {
+            id,
             authorized: false,
             name,
             peer_id,
@@ -95,9 +105,12 @@ pub async fn ponte(
             if richiesta.is_some() {
                 continue;
             }
+            collegamento = Some(id);
             let tx = tx_from_cm.clone();
             richiesta = Some(tokio::spawn(async move {
-                let risposta = if chiedi(name, peer_id).await {
+                let risposta = if let Some(radici) = chiedi(name, peer_id).await {
+                    // Prima le radici, poi l'ok: il primo comando le trova gia'.
+                    crate::is_assist_percorsi::consenti(id, radici);
                     Data::Authorize
                 } else {
                     Data::Close
@@ -109,6 +122,11 @@ pub async fn ponte(
     // Il collegamento è finito: la richiesta ancora aperta non serve più.
     if let Some(r) = richiesta {
         r.abort();
+        // Se stava rispondendo proprio adesso, prima finisce lei.
+        r.await.ok();
+    }
+    if let Some(id) = collegamento {
+        crate::is_assist_percorsi::dimentica(id);
     }
     Ok(())
 }
