@@ -250,10 +250,12 @@ pub fn collegamenti_cambiati(quanti: impl FnOnce() -> usize, chiudi: fn()) {
     let mut i = blocca(&INDICATORE);
     match (quanti() > 0, i.collegato_dal.is_some()) {
         (true, false) => {
+            // Prima si guarda il file, poi si mostra «Ferma subito»: nessuna pressione va persa.
+            let richieste = Richieste::da_ora(&cartella());
             i.collegato_dal = Some(adesso());
             i.scrivi(&cartella());
             drop(i);
-            avvia_guardia(Richieste::da_ora(&cartella()), chiudi);
+            avvia_guardia(richieste, chiudi);
         }
         (false, true) => {
             i.collegato_dal = None;

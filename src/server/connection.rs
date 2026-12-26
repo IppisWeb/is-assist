@@ -6984,7 +6984,11 @@ mod raii {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         fn chiudi_tutti() {
             SESSIONS.lock().unwrap().clear();
-            PENDING_SWITCH_SIDES_UUID.lock().unwrap().clear();
+            #[cfg(feature = "flutter")]
+            {
+                SWITCH_SIDES_UUID.lock().unwrap().clear();
+                PENDING_SWITCH_SIDES_UUID.lock().unwrap().clear();
+            }
             password::update_temporary_password();
             let aperti = AUTHED_CONNS.lock().unwrap().iter().map(|c| c.conn_id).collect();
             crate::hbbs_http::sync::chiudi_collegamenti(aperti);
