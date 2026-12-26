@@ -42,6 +42,8 @@ pub(crate) struct Stato {
     pub lavori_finiti: Vec<i32>,
     pub lavori_errore: HashMap<i32, String>,
     pub avanzamento: HashMap<i32, f64>,
+    /// L'ultima volta che il computer del cliente si e' fatto vivo (mai un orologio nostro).
+    pub ultimo_segnale: Option<Instant>,
 }
 
 pub(crate) struct Condiviso {
@@ -76,6 +78,23 @@ impl Condiviso {
         s.chiuso = true;
         s.finito = true;
         self.cv.notify_all();
+    }
+
+    /// Il computer del cliente ha mandato qualcosa.
+    pub fn segnale(&self) {
+        self.blocca().ultimo_segnale = Some(Instant::now());
+        self.cv.notify_all();
+    }
+
+    /// Collegato, ma senza segnali da piu' di `durata`.
+    pub fn muto_da(&self, durata: Duration) -> bool {
+        let s = self.blocca();
+        s.connesso && !s.chiuso && s.ultimo_segnale.map_or(true, |t| t.elapsed() > durata)
+    }
+
+    /// Aspetta un segnale arrivato dopo `da`, a collegamento ancora aperto.
+    pub fn segnale_dopo(&self, da: Instant, durata: Duration) -> bool {
+        self.attendi(durata, |s| !s.chiuso && s.errore.is_none() && s.ultimo_segnale.map_or(false, |t| t > da))
     }
 
     pub fn attendi_finito(&self, durata: Duration) -> bool {
