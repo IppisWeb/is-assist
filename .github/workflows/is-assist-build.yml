@@ -29,6 +29,28 @@ env:
   BUNDLE_ID: "com.ippisweb.isassist"
 
 jobs:
+  # Il tag si controlla subito, prima di un'ora di build. La versione mostrata
+  # è il tag senza la «v» (1.5.3-is.7): così da «Info» si risale al sorgente.
+  versione:
+    name: Versione
+    runs-on: ubuntu-latest
+    outputs:
+      mostrata: ${{ steps.v.outputs.mostrata }}
+    steps:
+      - id: v
+        env:
+          TAG: ${{ inputs.rilascio }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG" ]; then
+            echo "mostrata=${VERSION}-is.prova" >> "$GITHUB_OUTPUT"
+          elif [[ "$TAG" =~ ^v${VERSION//./\\.}-is\.[0-9]+$ ]]; then
+            echo "mostrata=${TAG#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Il tag deve avere la forma v${VERSION}-is.N"
+            exit 1
+          fi
+
   generate-bridge:
     uses: ./.github/workflows/bridge.yml
 
@@ -43,7 +65,7 @@ jobs:
 
   windows:
     name: Windows x64
-    needs: [generate-bridge, topmost-window]
+    needs: [versione, generate-bridge, topmost-window]
     runs-on: windows-2022
     steps:
       - name: Export GitHub Actions cache environment variables
@@ -178,7 +200,7 @@ jobs:
 
   macos:
     name: Mac ${{ matrix.job.arch }}
-    needs: [generate-bridge]
+    needs: [versione, generate-bridge]
     runs-on: ${{ matrix.job.os }}
     env:
       FIRMA: ${{ secrets.MACOS_P12_BASE64 != '' && 'si' || 'no' }}
@@ -324,6 +346,7 @@ jobs:
           PB=/usr/libexec/PlistBuddy
           $PB -c "Set :CFBundleExecutable ${APP_NAME}" "$APP/Contents/Info.plist"
           $PB -c "Set :CFBundleName ${DISPLAY_NAME}" "$APP/Contents/Info.plist"
+          $PB -c "Set :CFBundleShortVersionString ${{ needs.versione.outputs.mostrata }}" "$APP/Contents/Info.plist"
           # Finder, Dock and the privacy panes show "IS Assist" (no hyphen) while the
           # bundle keeps its internal name: localized display name, and the plain
           # CFBundleDisplayName equal to the file name so macOS does not treat it as renamed.
@@ -342,7 +365,7 @@ jobs:
           codesign --force --deep --sign - "$APP"
           codesign --verify --deep --strict "$APP"
           ls "$APP/Contents/MacOS"
-          $PB -c "Print" "$APP/Contents/Info.plist" | grep -E "CFBundle(Executable|Name|DisplayName|Identifier)|is-assist"
+          $PB -c "Print" "$APP/Contents/Info.plist" | grep -E "CFBundle(ShortVersionString|Executable|Name|DisplayName|Identifier)|is-assist"
 
       - name: Create dmg
         run: |
@@ -493,6 +516,7 @@ jobs:
           cp artifact/IS-Assist-mac-aarch64/*.dmg uscita/IS-Assist-mac-arm64.dmg
           cp artifact/IS-Assist-mac-x86_64/*.dmg uscita/IS-Assist-mac-intel.dmg
           cp artifact/IS-Assist-windows-x86_64/*.exe uscita/IS-Assist-windows.exe
+          printf '%s\n' "$TAG" > uscita/VERSIONE
           (cd uscita && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
           gh release create "$TAG" uscita/* -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
             --title "IS Assist $TAG" \

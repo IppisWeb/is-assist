@@ -2,7 +2,7 @@
 
 IS Assist è il client di assistenza remota di [IppisWeb](https://ippisweb.com), usato dentro IS Hub.
 
-È **basato su [RustDesk](https://github.com/rustdesk/rustdesk) 1.5.3** e, come RustDesk, è distribuito con licenza **GNU AGPLv3** (vedi `LICENSE`). Questo repository contiene il sorgente completo della versione che distribuiamo.
+È **basato su [RustDesk](https://github.com/rustdesk/rustdesk) 1.5.3** e, come RustDesk, è distribuito con licenza **GNU AGPLv3** (vedi [`LICENCE`](LICENCE)). Questo repository contiene il sorgente completo della versione che distribuiamo.
 
 ## Cosa cambia rispetto a RustDesk
 
@@ -28,6 +28,6 @@ IS Assist è il client di assistenza remota di [IppisWeb](https://ippisweb.com),
 - I file da scaricare stanno sul nostro server, `https://assist.ippisweb.com/scarica/IS-Assist-{windows.exe,mac-arm64.dmg,mac-intel.dmg}`; le release di GitHub restano per il sorgente.
 - Niente aggiornamenti automatici dalle release di RustDesk (comportamento standard dei client personalizzati).
 - Informazioni dell'app: IS Assist di IppisWeb Srl, link a ippisweb.com, privacy e sorgente; i crediti «Basato su RustDesk (AGPLv3)» con copyright e licenza restano, sono obbligatori.
-- Build: `.github/workflows/is-assist-build.yml`, solo a mano (Mac arm64 e Intel firmati e notarizzati, Windows x64). Col campo `rilascio` (es. `v1.5.3-is.2`) pubblica la release con nomi fissi: `releases/latest/download/IS-Assist-mac-arm64.dmg`, `IS-Assist-mac-intel.dmg`, `IS-Assist-windows.exe`. Gli altri workflow di RustDesk sono stati tolti da questo branch.
+- Build: `.github/workflows/is-assist-build.yml`, solo a mano (Mac arm64 e Intel firmati e notarizzati, Windows x64). La versione mostrata porta il suffisso IS: su Mac `CFBundleShortVersionString` è il tag senza la «v» (es. `1.5.3-is.7`), e la release contiene il file `VERSIONE` con il tag, che vale anche per Windows; senza `rilascio` la versione è `1.5.3-is.prova`. Il tag deve avere la forma `v1.5.3-is.N`. Col campo `rilascio` (es. `v1.5.3-is.7`) pubblica la release con nomi fissi: `releases/latest/download/IS-Assist-mac-arm64.dmg`, `IS-Assist-mac-intel.dmg`, `IS-Assist-windows.exe`. Gli altri workflow di RustDesk sono stati tolti da questo branch.
 
 Il branch di lavoro è `is-assist`, partito dal tag `1.5.3`.
